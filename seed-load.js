@@ -12,12 +12,16 @@ const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
 
-// Find the DB path (same location the app uses)
+const loc = require('./electron/db-location');
+
+// Find the DB path (same location the app uses, including a OneDrive folder set in config.json)
 const userHome = process.env.APPDATA || process.env.HOME;
-let dbPath = path.join(userHome, 'gyeongyang-baksa', 'inventory.sqlite');
-if (!fs.existsSync(dbPath)) {
-  dbPath = path.join(userHome, 'my-business-doctor', 'inventory.sqlite');
+let dbPath = null;
+for (const name of ['나만의 경영박사', 'gyeongyang-baksa', 'my-business-doctor']) {
+  const p = loc.resolveDbPath(path.join(userHome, name));
+  if (fs.existsSync(p)) { dbPath = p; break; }
 }
+if (!dbPath) dbPath = path.join(userHome, 'gyeongyang-baksa', 'inventory.sqlite');
 
 if (!fs.existsSync(dbPath)) {
   console.error('❌ Database not found at:', dbPath);
@@ -73,31 +77,6 @@ try {
   const insMat = db.prepare('INSERT INTO materials (material_db_id, name, quantity, uom, alert_qty) VALUES ((SELECT id FROM material_db WHERE name=?), ?, ?, ?, ?)');
   for (const [n, q, u, a] of materials) insMat.run(n, n, q, u, a);
   console.log('✅ Materials: 20 items');
-
-  // ============================================================
-  // MATERIAL LOG
-  // ============================================================
-  const matLogs = [
-    [1,'add',50,0,50,'2026-01-05','H-Mart 대량구매'],[9,'add',30,0,30,'2026-01-05','Costco beef bulk'],
-    [10,'add',25,0,25,'2026-01-05','Costco pork bulk'],[11,'add',20,0,20,'2026-01-05','PAT Mart'],
-    [13,'add',30,0,30,'2026-01-06','배추 한박스'],[17,'add',180,0,180,'2026-01-06','계란 15판'],
-    [2,'add',10,0,10,'2026-01-07','고추장 대용량'],[3,'add',8,0,8,'2026-01-07','된장 대용량'],
-    [1,'use',8,50,42,'2026-01-10','1주 사용'],[9,'use',5,30,25,'2026-01-10','불고기용'],
-    [10,'use',4,25,21,'2026-01-10','제육용'],[17,'use',30,180,150,'2026-01-10','비빔밥/계란찜'],
-    [1,'use',7,42,35,'2026-01-17','2주 사용'],[9,'use',6,25,19,'2026-01-17','불고기'],
-    [11,'use',4,20,16,'2026-01-17','닭볶음탕'],[13,'use',8,30,22,'2026-01-17','김치 담금'],
-    [1,'add',20,35,55,'2026-02-01','H-Mart'],[9,'add',15,19,34,'2026-02-01','Costco'],
-    [10,'add',10,21,31,'2026-02-01','Costco'],[17,'add',60,150,210,'2026-02-03','계란 5판'],
-    [15,'add',8,0,8,'2026-02-03','당면'],[12,'add',25,0,25,'2026-02-03','두부'],
-    [1,'use',10,55,45,'2026-02-10','2주 사용'],[9,'use',12,34,22,'2026-02-10','불고기 대량'],
-    [10,'use',13,31,18,'2026-02-14','제육+김치찌개'],[11,'use',6,16,10,'2026-02-14','닭볶음탕'],
-    [17,'use',90,210,120,'2026-02-20','2주 사용'],[12,'use',5,25,20,'2026-02-20','순두부찌개'],
-    [15,'use',2,8,6,'2026-02-20','잡채'],[13,'use',5,22,17,'2026-02-20','김치찌개'],
-    [18,'use',2,6,4,'2026-02-22','나물'],[19,'use',5,13,8,'2026-02-22','콩나물국']
-  ];
-  const insLog = db.prepare('INSERT INTO material_log (material_id,type,qty,prev_qty,new_qty,date,note) VALUES (?,?,?,?,?,?,?)');
-  for (const l of matLogs) insLog.run(...l);
-  console.log('✅ Material logs: 32 entries');
 
   // ============================================================
   // CATALOG (menu)
@@ -202,11 +181,11 @@ try {
      items:[[12,'갈비탕 (Galbitang)',1,19.99],[3,'김치찌개 (Kimchi Jjigae)',1,14.99],[14,'계란찜 (Steamed Egg)',1,8.99]], pays:[]},
     {c:10,od:'2026-02-26',dd:'2026-02-28',dis:0,dt:'$',hst:3.77,hr:13,pm:'CASH',ps:'Unpaid',pa:0,sub:28.98,tot:32.75,n:'',os:'',addr:'2300 Yonge St, Toronto, ON M4P 1E4',del:0,
      items:[[2,'비빔밥 (Bibimbap)',1,15.99],[9,'김밥 세트 (Gimbap Set)',1,12.99]], pays:[]},
-    {c:5,od:'2026-02-26',dd:'2026-02-27',dis:0,dt:'$',hst:4.42,hr:13,pm:'E-transfer',ps:'Paid',pa:38.40,sub:33.98,tot:38.40,n:'[GloriaFood delivery] | Fulfill: 2026-02-27 18:00',os:'accepted',addr:'8 Olympic Garden Dr, North York, ON M2M 0B1',del:0,
-     items:[[1,'불고기 정식 (Bulgogi Set)',1,18.99],[7,'잡채 (Japchae)',1,14.99]], pays:[['2026-02-27','GloriaFood online']]},
-    {c:6,od:'2026-02-27',dd:'2026-02-27',dis:0,dt:'$',hst:3.51,hr:13,pm:'CASH',ps:'Unpaid',pa:0,sub:26.98,tot:30.49,n:'[GloriaFood delivery] | Fulfill: 2026-02-27 19:00',os:'pending',addr:'3401 Dufferin St, North York, ON M6A 2T9',del:0,
+    {c:5,od:'2026-02-26',dd:'2026-02-27',dis:0,dt:'$',hst:4.42,hr:13,pm:'E-transfer',ps:'Paid',pa:38.40,sub:33.98,tot:38.40,n:'[Delivery] 2026-02-27 18:00',os:'accepted',addr:'8 Olympic Garden Dr, North York, ON M2M 0B1',del:0,
+     items:[[1,'불고기 정식 (Bulgogi Set)',1,18.99],[7,'잡채 (Japchae)',1,14.99]], pays:[['2026-02-27','Online payment']]},
+    {c:6,od:'2026-02-27',dd:'2026-02-27',dis:0,dt:'$',hst:3.51,hr:13,pm:'CASH',ps:'Unpaid',pa:0,sub:26.98,tot:30.49,n:'[Delivery] 2026-02-27 19:00',os:'pending',addr:'3401 Dufferin St, North York, ON M6A 2T9',del:0,
      items:[[3,'김치찌개 (Kimchi Jjigae)',1,14.99],[10,'떡볶이 (Tteokbokki)',1,11.99]], pays:[]},
-    {c:7,od:'2026-02-27',dd:'2026-02-27',dis:0,dt:'$',hst:0,hr:13,pm:'CASH',ps:'Unpaid',pa:0,sub:0,tot:0,n:'[GloriaFood pickup] | CANCELLED',os:'canceled',addr:'1 Dundas St W, Toronto, ON M5G 1Z3',del:0,
+    {c:7,od:'2026-02-27',dd:'2026-02-27',dis:0,dt:'$',hst:0,hr:13,pm:'CASH',ps:'Unpaid',pa:0,sub:0,tot:0,n:'[Pickup] CANCELLED',os:'canceled',addr:'1 Dundas St W, Toronto, ON M5G 1Z3',del:0,
      items:[], pays:[]}
   ];
 
@@ -249,18 +228,9 @@ try {
   for (const e of expenses) insExp.run(...e);
   console.log('✅ Expenses: 15 entries');
 
-  // ============================================================
-  // GLORIAFOOD ORDERS (dedup table)
-  // ============================================================
-  // Find the last 3 PO IDs for GloriaFood orders
-  const lastPOs = db.prepare("SELECT id FROM purchase_orders ORDER BY id DESC LIMIT 3").all();
-  if (lastPOs.length >= 3) {
-    const insGlf = db.prepare('INSERT INTO glf_orders (glf_order_id,po_id,customer_name,total,order_type,payment,status,raw_json) VALUES (?,?,?,?,?,?,?,?)');
-    insGlf.run('GLF-2026-0228', lastPOs[2].id, 'David Kim', 38.40, 'delivery', 'ONLINE', 'accepted', '{}');
-    insGlf.run('GLF-2026-0229', lastPOs[1].id, 'Sarah Park', 30.49, 'delivery', 'CASH', 'pending', '{}');
-    insGlf.run('GLF-2026-0230', lastPOs[0].id, '최유진', 0, 'pickup', 'CASH', 'cancelled', '{}');
-    console.log('✅ GloriaFood orders: 3 entries');
-  }
+  // 결제 금액과 결제 상태를 결제 기록 기준으로 맞춥니다. (앱과 같은 규칙)
+  const { recalcPayment } = require('./electron/po-service');
+  for (const { id } of db.prepare('SELECT id FROM purchase_orders').all()) recalcPayment(db, id);
 
   console.log('\n🎉 Sample data loaded successfully!');
   console.log('   Restart the app to see the data.');

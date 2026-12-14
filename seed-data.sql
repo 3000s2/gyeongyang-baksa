@@ -9,7 +9,6 @@ UPDATE company_info SET
   address='456 Yonge Street, Toronto, ON M4Y 1W9',
   contact='416-555-0123 | info@seoulmatjip.ca',
   notes='Since 2023 — Authentic Korean Home Cooking',
-  receipt_folder='',
   tax_gst=0, tax_pst=0, tax_hst=13
 WHERE id=1;
 
@@ -47,48 +46,6 @@ INSERT INTO materials (material_db_id, name, quantity, uom, alert_qty) VALUES
   (18, '시금치 (Spinach)', 4.0, 'Kg', 2),
   (19, '콩나물 (Bean Sprouts)', 8.0, 'Kg', 3),
   (20, '설탕 (Sugar)', 5.0, 'Kg', 2);
-
--- ============================================================
--- MATERIAL LOG (stock history — 40 entries over 2 months)
--- ============================================================
-INSERT INTO material_log (material_id, type, qty, prev_qty, new_qty, date, note) VALUES
-  -- Jan purchases
-  (1, 'add', 50.0, 0, 50.0, '2026-01-05', 'H-Mart 대량구매'),
-  (9, 'add', 30.0, 0, 30.0, '2026-01-05', 'Costco beef bulk'),
-  (10, 'add', 25.0, 0, 25.0, '2026-01-05', 'Costco pork bulk'),
-  (11, 'add', 20.0, 0, 20.0, '2026-01-05', 'PAT Mart'),
-  (13, 'add', 30.0, 0, 30.0, '2026-01-06', '배추 한박스'),
-  (17, 'add', 180.0, 0, 180.0, '2026-01-06', '계란 15판'),
-  (2, 'add', 10.0, 0, 10.0, '2026-01-07', '고추장 대용량'),
-  (3, 'add', 8.0, 0, 8.0, '2026-01-07', '된장 대용량'),
-  -- Jan usage
-  (1, 'use', 8.0, 50.0, 42.0, '2026-01-10', '1주 사용'),
-  (9, 'use', 5.0, 30.0, 25.0, '2026-01-10', '불고기용'),
-  (10, 'use', 4.0, 25.0, 21.0, '2026-01-10', '제육용'),
-  (17, 'use', 30.0, 180.0, 150.0, '2026-01-10', '비빔밥/계란찜'),
-  (1, 'use', 7.0, 42.0, 35.0, '2026-01-17', '2주 사용'),
-  (9, 'use', 6.0, 25.0, 19.0, '2026-01-17', '불고기'),
-  (11, 'use', 4.0, 20.0, 16.0, '2026-01-17', '닭볶음탕'),
-  (13, 'use', 8.0, 30.0, 22.0, '2026-01-17', '김치 담금'),
-  -- Feb purchases
-  (1, 'add', 20.0, 35.0, 55.0, '2026-02-01', 'H-Mart'),
-  (9, 'add', 15.0, 19.0, 34.0, '2026-02-01', 'Costco'),
-  (10, 'add', 10.0, 21.0, 31.0, '2026-02-01', 'Costco'),
-  (17, 'add', 60.0, 150.0, 210.0, '2026-02-03', '계란 5판'),
-  (15, 'add', 8.0, 0, 8.0, '2026-02-03', '당면'),
-  (12, 'add', 25.0, 0, 25.0, '2026-02-03', '두부'),
-  -- Feb usage
-  (1, 'use', 10.0, 55.0, 45.0, '2026-02-10', '2주 사용'),
-  (9, 'use', 12.0, 34.0, 22.0, '2026-02-10', '불고기 대량'),
-  (10, 'use', 13.0, 31.0, 18.0, '2026-02-14', '제육+김치찌개'),
-  (11, 'use', 6.0, 16.0, 10.0, '2026-02-14', '닭볶음탕'),
-  (17, 'use', 90.0, 210.0, 120.0, '2026-02-20', '2주 사용'),
-  (12, 'use', 5.0, 25.0, 20.0, '2026-02-20', '순두부찌개'),
-  (15, 'use', 2.0, 8.0, 6.0, '2026-02-20', '잡채'),
-  (13, 'use', 5.0, 22.0, 17.0, '2026-02-20', '김치찌개'),
-  -- Low stock item for alert testing
-  (18, 'use', 2.0, 6.0, 4.0, '2026-02-22', '나물'),
-  (19, 'use', 5.0, 13.0, 8.0, '2026-02-22', '콩나물국');
 
 -- ============================================================
 -- CATALOG (menu products)
@@ -338,23 +295,23 @@ INSERT INTO po_items (po_id, catalog_id, product_name, qty, price, total) VALUES
   (27, 2, '비빔밥 (Bibimbap)', 1, 15.99, 15.99),
   (27, 9, '김밥 세트 (Gimbap Set)', 1, 12.99, 12.99);
 
--- PO 28: GloriaFood style order (with order_status)
+-- PO 28: Online delivery order (with order_status)
 INSERT INTO purchase_orders (customer_id, order_date, delivery_date, discount, discount_type, tax_hst, tax_hst_rate, payment_method, payment_status, paid_amount, subtotal, total, note, order_status, delivery_address, delivered) VALUES
-  (5, '2026-02-26', '2026-02-27', 0, '$', 4.42, 13, 'E-transfer', 'Paid', 38.40, 33.98, 38.40, '[GloriaFood delivery] | Fulfill: 2026-02-27 18:00', 'accepted', '8 Olympic Garden Dr, North York, ON M2M 0B1', 0);
+  (5, '2026-02-26', '2026-02-27', 0, '$', 4.42, 13, 'E-transfer', 'Paid', 38.40, 33.98, 38.40, '[Delivery] 2026-02-27 18:00', 'accepted', '8 Olympic Garden Dr, North York, ON M2M 0B1', 0);
 INSERT INTO po_items (po_id, catalog_id, product_name, qty, price, total) VALUES
   (28, 1, '불고기 정식 (Bulgogi Set)', 1, 18.99, 18.99),
   (28, 7, '잡채 (Japchae)', 1, 14.99, 14.99);
 
--- PO 29: GloriaFood pending
+-- PO 29: Online order pending
 INSERT INTO purchase_orders (customer_id, order_date, delivery_date, discount, discount_type, tax_hst, tax_hst_rate, payment_method, payment_status, paid_amount, subtotal, total, note, order_status, delivery_address, delivered) VALUES
-  (6, '2026-02-27', '2026-02-27', 0, '$', 3.51, 13, 'CASH', 'Unpaid', 0, 26.98, 30.49, '[GloriaFood delivery] | Fulfill: 2026-02-27 19:00', 'pending', '3401 Dufferin St, North York, ON M6A 2T9', 0);
+  (6, '2026-02-27', '2026-02-27', 0, '$', 3.51, 13, 'CASH', 'Unpaid', 0, 26.98, 30.49, '[Delivery] 2026-02-27 19:00', 'pending', '3401 Dufferin St, North York, ON M6A 2T9', 0);
 INSERT INTO po_items (po_id, catalog_id, product_name, qty, price, total) VALUES
   (29, 3, '김치찌개 (Kimchi Jjigae)', 1, 14.99, 14.99),
   (29, 10, '떡볶이 (Tteokbokki)', 1, 11.99, 11.99);
 
--- PO 30: GloriaFood cancelled (for testing cancelled display)
+-- PO 30: Cancelled order (for testing cancelled display)
 INSERT INTO purchase_orders (customer_id, order_date, delivery_date, discount, discount_type, tax_hst, tax_hst_rate, payment_method, payment_status, paid_amount, subtotal, total, note, order_status, delivery_address, delivered) VALUES
-  (7, '2026-02-27', '2026-02-27', 0, '$', 0, 13, 'CASH', 'Unpaid', 0, 0, 0, '[GloriaFood pickup] | ⛔ CANCELLED', 'canceled', '1 Dundas St W, Toronto, ON M5G 1Z3', 0);
+  (7, '2026-02-27', '2026-02-27', 0, '$', 0, 13, 'CASH', 'Unpaid', 0, 0, 0, '[Pickup] ⛔ CANCELLED', 'canceled', '1 Dundas St W, Toronto, ON M5G 1Z3', 0);
 
 -- ============================================================
 -- EXPENSES (15 entries — various categories for T2125)
@@ -396,15 +353,18 @@ INSERT INTO payment_log (po_id, amount, date, note) VALUES
   (20, 46.30, '2026-02-20', 'E-transfer'),
   (21, 70.01, '2026-02-21', 'Cash'),
   (22, 53.08, '2026-02-23', 'E-transfer'),
-  (28, 38.40, '2026-02-27', 'GloriaFood online payment');
+  (28, 38.40, '2026-02-27', 'Online payment');
 
 -- Remove the zero placeholder
 DELETE FROM payment_log WHERE po_id=4 AND amount=0;
 
+
 -- ============================================================
--- GLORIAFOOD ORDERS (dedup table — 3 entries to show history)
+-- 결제 금액과 결제 상태를 결제 기록(payment_log) 기준으로 맞춥니다. (앱과 같은 규칙)
 -- ============================================================
-INSERT INTO glf_orders (glf_order_id, po_id, customer_name, total, order_type, payment, status, raw_json) VALUES
-  ('GLF-2026-0228', 28, 'David Kim', 38.40, 'delivery', 'ONLINE', 'accepted', '{}'),
-  ('GLF-2026-0229', 29, 'Sarah Park', 30.49, 'delivery', 'CASH', 'pending', '{}'),
-  ('GLF-2026-0230', 30, '최유진', 0, 'pickup', 'CASH', 'cancelled', '{}');
+UPDATE purchase_orders SET paid_amount=COALESCE((SELECT SUM(amount) FROM payment_log WHERE po_id=purchase_orders.id),0);
+UPDATE purchase_orders SET payment_status=CASE
+  WHEN payment_status='Cancelled' THEN 'Cancelled'
+  WHEN paid_amount<=0 THEN 'Unpaid'
+  WHEN paid_amount>=total-0.005 THEN 'Paid'
+  ELSE 'Partial' END;

@@ -1,17 +1,20 @@
 /**
- * 나만의 경영박사 v4.5 — Test Suite
+ * 나만의 경영박사 v4.10 — Test Suite
  * 
  * Usage:
  *   cd project-folder
  *   npm test
  * 
  * Tests core backend logic: DB operations, tax calculations,
- * payment status, GloriaFood order processing, data integrity.
+ * payment status, DB location (OneDrive), local dates, data integrity.
  */
 
 const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { initSchema } = require('../electron/db-schema');
+const loc = require('../electron/db-location');
 
 // ============================================================
 // TEST FRAMEWORK (minimal, no dependencies)
@@ -60,191 +63,9 @@ function assertClose(actual, expected, tolerance, msg) {
 let db;
 
 function setupTestDB() {
+  if (db) { try { db.close(); } catch (e) { } }
   db = new Database(':memory:');
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-
-  // Create all tables (copied from main.js initDB)
-  db.exec(`CREATE TABLE IF NOT EXISTS company_info (
-    id INTEGER PRIMARY KEY CHECK(id=1), name TEXT DEFAULT '', address TEXT DEFAULT '',
-    contact TEXT DEFAULT '', notes TEXT DEFAULT '', receipt_folder TEXT DEFAULT '',
-    glf_api_key TEXT DEFAULT '', glf_poll_interval INTEGER DEFAULT 60,
-    glf_enabled INTEGER DEFAULT 0, glf_menu_key TEXT DEFAULT '',
-    tax_gst REAL DEFAULT 0, tax_pst REAL DEFAULT 0, tax_hst REAL DEFAULT 0,
-    gmap_api_key TEXT DEFAULT '', store_address TEXT DEFAULT '',
-    store_lat REAL DEFAULT 0, store_lng REAL DEFAULT 0
-  )`);
-  db.exec(`INSERT OR IGNORE INTO company_info (id) VALUES (1)`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS material_db (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS materials (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, material_db_id INTEGER, name TEXT NOT NULL,
-    quantity REAL DEFAULT 0, uom TEXT DEFAULT 'Kg', alert_qty REAL DEFAULT 0,
-    created_at TEXT DEFAULT (date('now')),
-    FOREIGN KEY (material_db_id) REFERENCES material_db(id)
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS material_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, material_id INTEGER NOT NULL, type TEXT NOT NULL,
-    qty REAL NOT NULL, prev_qty REAL DEFAULT 0, new_qty REAL DEFAULT 0,
-    date TEXT NOT NULL, note TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')),
-    FOREIGN KEY (material_id) REFERENCES materials(id)
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS customers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, cust_id TEXT NOT NULL UNIQUE,
-    type TEXT NOT NULL DEFAULT 'individual', name TEXT NOT NULL,
-    phone TEXT DEFAULT '', address TEXT DEFAULT '', discount_rate REAL DEFAULT 0,
-    lat REAL DEFAULT 0, lng REAL DEFAULT 0, created_at TEXT DEFAULT (date('now'))
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS catalog (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price REAL DEFAULT 0,
-    note TEXT DEFAULT '', created_at TEXT DEFAULT (date('now'))
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS purchase_orders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, order_date TEXT NOT NULL,
-    delivery_date TEXT DEFAULT '', discount REAL DEFAULT 0, discount_type TEXT DEFAULT '$',
-    tax_rate REAL DEFAULT 13, tax_amount REAL DEFAULT 0,
-    payment_method TEXT DEFAULT 'CASH', payment_status TEXT DEFAULT 'Unpaid',
-    paid_amount REAL DEFAULT 0, invoice_date TEXT DEFAULT '',
-    subtotal REAL DEFAULT 0, total REAL DEFAULT 0, note TEXT DEFAULT '',
-    tax_gst REAL DEFAULT 0, tax_pst REAL DEFAULT 0, tax_hst REAL DEFAULT 0,
-    tax_gst_rate REAL DEFAULT 0, tax_pst_rate REAL DEFAULT 0, tax_hst_rate REAL DEFAULT 0,
-    order_status TEXT DEFAULT '', delivery_address TEXT DEFAULT '', delivered INTEGER DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now','localtime')),
-    FOREIGN KEY (customer_id) REFERENCES customers(id)
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS po_items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, po_id INTEGER NOT NULL, catalog_id INTEGER,
-    product_name TEXT DEFAULT '', qty INTEGER DEFAULT 1, price REAL DEFAULT 0, total REAL DEFAULT 0,
-    FOREIGN KEY (po_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
-    FOREIGN KEY (catalog_id) REFERENCES catalog(id)
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS expenses (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, amount REAL DEFAULT 0,
-    date TEXT NOT NULL, note TEXT DEFAULT '', receipt_path TEXT DEFAULT '',
-    tax_gst REAL DEFAULT 0, tax_pst REAL DEFAULT 0, tax_hst REAL DEFAULT 0,
-    tax_gst_rate REAL DEFAULT 0, tax_pst_rate REAL DEFAULT 0, tax_hst_rate REAL DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now','localtime'))
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS payment_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, po_id INTEGER NOT NULL, amount REAL NOT NULL,
-    date TEXT NOT NULL, note TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')),
-    FOREIGN KEY (po_id) REFERENCES purchase_orders(id) ON DELETE CASCADE
-  )`);
-
-  db.exec(`CREATE TABLE IF NOT EXISTS glf_orders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, glf_order_id TEXT NOT NULL UNIQUE,
-    po_id INTEGER, customer_name TEXT DEFAULT '', total REAL DEFAULT 0,
-    order_type TEXT DEFAULT '', payment TEXT DEFAULT '', status TEXT DEFAULT 'imported',
-    raw_json TEXT DEFAULT '', received_at TEXT DEFAULT (datetime('now','localtime'))
-  )`);
-
-  // Indexes
-  db.exec('CREATE INDEX IF NOT EXISTS idx_po_cust ON purchase_orders(customer_id)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_po_items_po ON po_items(po_id)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_paylog_po ON payment_log(po_id)');
-}
-
-// ============================================================
-// HELPER: simulate processGlfOrder (extracted from main.js)
-// ============================================================
-function processGlfOrder(order) {
-  const orderId = String(order.id || order.order_id || '');
-  if (!orderId) return null;
-
-  const clientName = [order.client_first_name || '', order.client_last_name || ''].join(' ').trim() || 'GloriaFood Customer';
-  const clientPhone = order.client_phone || '';
-  
-  let clientAddr = '';
-  const parts = order.client_address_parts;
-  if (parts && typeof parts === 'object') {
-    const addrParts = [];
-    if (parts.street) addrParts.push(parts.street);
-    if (parts.city) addrParts.push(parts.city);
-    if (parts.zipcode) addrParts.push(parts.zipcode);
-    if (parts.more_address) addrParts.push(parts.more_address);
-    clientAddr = addrParts.join(', ');
-  }
-  if (!clientAddr) clientAddr = order.client_address || '';
-  
-  const orderType = order.type || 'pickup';
-  const payment = order.payment || 'CASH';
-  const totalPrice = parseFloat(order.total_price) || 0;
-  const items = order.items || [];
-  const orderDate = '2026-02-27';
-  const deliveryDate = '';
-  const orderStatus = order.status || 'accepted';
-  const isCancelled = (orderStatus === 'canceled' || orderStatus === 'cancelled');
-
-  const existing = db.prepare("SELECT id,po_id,status FROM glf_orders WHERE glf_order_id=?").get(orderId);
-
-  if (existing) {
-    if (isCancelled) {
-      const txn = db.transaction(() => {
-        db.prepare("UPDATE purchase_orders SET order_status='canceled',total=0,subtotal=0 WHERE id=?").run(existing.po_id);
-        db.prepare("DELETE FROM po_items WHERE po_id=?").run(existing.po_id);
-        db.prepare("UPDATE glf_orders SET status='cancelled' WHERE id=?").run(existing.id);
-      });
-      txn();
-      return 'cancelled';
-    }
-    return null;
-  }
-
-  if (isCancelled) return null;
-
-  // Find or create customer
-  let customer = db.prepare("SELECT id,cust_id FROM customers WHERE name=? AND phone=?").get(clientName, clientPhone);
-  if (!customer) {
-    const maxC = db.prepare("SELECT cust_id FROM customers WHERE type='individual' ORDER BY id DESC LIMIT 1").get();
-    let nextNum = 1;
-    if (maxC && maxC.cust_id) { const m = maxC.cust_id.match(/C-(\d+)/); if (m) nextNum = parseInt(m[1]) + 1; }
-    const custId = 'C-' + String(nextNum).padStart(2, '0');
-    const r = db.prepare("INSERT INTO customers (cust_id,type,name,phone,address) VALUES (?,?,?,?,?)").run(custId, 'individual', clientName, clientPhone, clientAddr);
-    customer = { id: r.lastInsertRowid, cust_id: custId };
-  }
-
-  const payMethod = (payment === 'ONLINE' || payment === 'CARD') ? 'E-transfer' : 'CASH';
-  let subtotal = 0;
-  const validItems = items.filter(it => it.type === 'item' || !it.type);
-  for (const it of validItems) { subtotal += parseFloat(it.total_item_price || it.price || 0); }
-  const discount = subtotal - totalPrice > 0 ? subtotal - totalPrice : 0;
-  const total = totalPrice || subtotal;
-
-  const txnNew = db.transaction(() => {
-    const poResult = db.prepare(
-      "INSERT INTO purchase_orders (customer_id,order_date,delivery_date,discount,discount_type,payment_method,payment_status,subtotal,total,note,order_status,delivery_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-    ).run(customer.id, orderDate, deliveryDate, discount, '$', payMethod, payMethod === 'CASH' ? 'Unpaid' : 'Paid', subtotal, total, `[GloriaFood ${orderType}]`, orderStatus, clientAddr);
-    const poId = poResult.lastInsertRowid;
-
-    for (const it of validItems) {
-      const itemName = it.name || 'Unknown Item';
-      const qty = parseInt(it.quantity) || 1;
-      const price = parseFloat(it.price) || 0;
-      const itemTotal = parseFloat(it.total_item_price || (price * qty)) || 0;
-      let catItem = db.prepare("SELECT id FROM catalog WHERE name=?").get(itemName);
-      if (!catItem) {
-        const cr = db.prepare("INSERT INTO catalog (name,price,note) VALUES (?,?,?)").run(itemName, price, 'Auto-created from GloriaFood');
-        catItem = { id: cr.lastInsertRowid };
-      }
-      db.prepare("INSERT INTO po_items (po_id,catalog_id,product_name,qty,price,total) VALUES (?,?,?,?,?,?)").run(poId, catItem.id, itemName, qty, price, itemTotal);
-    }
-
-    db.prepare("INSERT INTO glf_orders (glf_order_id,po_id,customer_name,total,order_type,payment,status,raw_json) VALUES (?,?,?,?,?,?,?,?)").run(
-      orderId, poId, clientName, total, orderType, payment, orderStatus, JSON.stringify(order)
-    );
-  });
-  txnNew();
-  return 'new';
+  initSchema(db); // main.js와 같은 스키마 코드를 사용합니다.
 }
 
 // ============================================================
@@ -256,7 +77,7 @@ describe('DB Schema & Initialization', () => {
 
   it('All tables created', () => {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(t => t.name);
-    const required = ['company_info', 'customers', 'catalog', 'purchase_orders', 'po_items', 'expenses', 'payment_log', 'materials', 'material_db', 'material_log', 'glf_orders'];
+    const required = ['company_info', 'customers', 'catalog', 'purchase_orders', 'po_items', 'expenses', 'payment_log', 'materials', 'material_db'];
     for (const t of required) {
       assert(tables.includes(t), `Missing table: ${t}`);
     }
@@ -269,7 +90,7 @@ describe('DB Schema & Initialization', () => {
 
   it('company_info has all required columns', () => {
     const cols = db.prepare("PRAGMA table_info(company_info)").all().map(c => c.name);
-    const required = ['name', 'address', 'tax_gst', 'tax_pst', 'tax_hst', 'gmap_api_key', 'store_lat', 'store_lng', 'glf_api_key', 'glf_enabled'];
+    const required = ['name', 'address', 'tax_gst', 'tax_pst', 'tax_hst', 'gmap_api_key', 'store_lat', 'store_lng'];
     for (const col of required) {
       assert(cols.includes(col), `Missing column: company_info.${col}`);
     }
@@ -497,8 +318,6 @@ describe('Material Inventory Tracking', () => {
     const prev = db.prepare("SELECT quantity FROM materials WHERE id=1").get().quantity;
     const addQty = 50;
     db.prepare("UPDATE materials SET quantity=quantity+? WHERE id=1").run(addQty);
-    db.prepare("INSERT INTO material_log (material_id,type,qty,prev_qty,new_qty,date,note) VALUES (1,'add',?,?,?,?,'Initial stock')")
-      .run(addQty, prev, prev + addQty, '2026-01-05');
     
     const mat = db.prepare("SELECT quantity FROM materials WHERE id=1").get();
     assertEqual(mat.quantity, 50, 'Stock after add');
@@ -508,8 +327,6 @@ describe('Material Inventory Tracking', () => {
     const prev = db.prepare("SELECT quantity FROM materials WHERE id=1").get().quantity;
     const useQty = 8;
     db.prepare("UPDATE materials SET quantity=quantity-? WHERE id=1").run(useQty);
-    db.prepare("INSERT INTO material_log (material_id,type,qty,prev_qty,new_qty,date,note) VALUES (1,'use',?,?,?,?,'Weekly usage')")
-      .run(useQty, prev, prev - useQty, '2026-01-10');
     
     const mat = db.prepare("SELECT quantity FROM materials WHERE id=1").get();
     assertEqual(mat.quantity, 42, 'Stock after use');
@@ -522,13 +339,9 @@ describe('Material Inventory Tracking', () => {
     assertEqual(alerts[0].name, '쌀 (Rice)', 'Alert item');
   });
 
-  it('Log history is correct', () => {
-    const logs = db.prepare("SELECT * FROM material_log WHERE material_id=1 ORDER BY id").all();
-    assertEqual(logs.length, 2, 'Log count');
-    assertEqual(logs[0].type, 'add', 'First log type');
-    assertEqual(logs[1].type, 'use', 'Second log type');
-    assertEqual(logs[0].new_qty, 50, 'First log new_qty');
-    assertEqual(logs[1].new_qty, 42, 'Second log new_qty');
+  it('material_log 테이블이 없음 (v4.7.1에서 제거)', () => {
+    const t = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='material_log'").get();
+    assert(!t, 'material_log should not exist');
   });
 });
 
@@ -579,129 +392,6 @@ describe('Expense & Tax Report', () => {
     assertEqual(monthly.length, 1, 'One month of data');
     assertEqual(monthly[0].m, '01', 'January');
     assertEqual(monthly[0].t, 339, 'January total');
-  });
-});
-
-describe('GloriaFood Order Processing', () => {
-  setupTestDB();
-
-  it('New delivery order creates customer + PO + items', () => {
-    const result = processGlfOrder({
-      id: 'GLF-001',
-      client_first_name: 'John',
-      client_last_name: 'Kim',
-      client_phone: '416-555-9999',
-      client_address: '100 Queen St W, Toronto',
-      type: 'delivery',
-      payment: 'ONLINE',
-      total_price: 33.98,
-      status: 'accepted',
-      items: [
-        { name: '불고기 정식', price: 18.99, quantity: 1, total_item_price: 18.99 },
-        { name: '비빔밥', price: 14.99, quantity: 1, total_item_price: 14.99 }
-      ]
-    });
-
-    assertEqual(result, 'new', 'Result');
-    
-    // Check customer created
-    const cust = db.prepare("SELECT * FROM customers WHERE name='John Kim'").get();
-    assert(cust, 'Customer should exist');
-    assertEqual(cust.phone, '416-555-9999', 'Phone');
-    
-    // Check PO
-    const po = db.prepare("SELECT * FROM purchase_orders ORDER BY id DESC LIMIT 1").get();
-    assertClose(po.total, 33.98, 0.01, 'PO total');
-    assertEqual(po.payment_method, 'E-transfer', 'ONLINE → E-transfer');
-    assertEqual(po.payment_status, 'Paid', 'Online payment = Paid');
-    
-    // Check items
-    const items = db.prepare("SELECT * FROM po_items WHERE po_id=?").all(po.id);
-    assertEqual(items.length, 2, 'Item count');
-
-    // Check glf_orders dedup
-    const glf = db.prepare("SELECT * FROM glf_orders WHERE glf_order_id='GLF-001'").get();
-    assert(glf, 'GloriaFood order tracked');
-  });
-
-  it('Duplicate order is rejected', () => {
-    const result = processGlfOrder({
-      id: 'GLF-001',
-      client_first_name: 'John',
-      client_last_name: 'Kim',
-      total_price: 33.98,
-      status: 'accepted',
-      items: []
-    });
-    assertEqual(result, null, 'Duplicate should return null');
-  });
-
-  it('CASH payment = Unpaid', () => {
-    processGlfOrder({
-      id: 'GLF-002',
-      client_first_name: 'Test',
-      client_last_name: 'User',
-      payment: 'CASH',
-      total_price: 20.00,
-      status: 'accepted',
-      items: [{ name: 'Test Item', price: 20, quantity: 1, total_item_price: 20 }]
-    });
-    const po = db.prepare("SELECT payment_status,payment_method FROM purchase_orders ORDER BY id DESC LIMIT 1").get();
-    assertEqual(po.payment_method, 'CASH', 'Cash method');
-    assertEqual(po.payment_status, 'Unpaid', 'Cash = Unpaid');
-  });
-
-  it('Cancelled order on first sight is ignored', () => {
-    const result = processGlfOrder({
-      id: 'GLF-003',
-      client_first_name: 'Cancel',
-      client_last_name: 'Test',
-      total_price: 0,
-      status: 'canceled',
-      items: []
-    });
-    assertEqual(result, null, 'Cancelled new order ignored');
-    const glf = db.prepare("SELECT * FROM glf_orders WHERE glf_order_id='GLF-003'").get();
-    assert(!glf, 'Not tracked in glf_orders');
-  });
-
-  it('Cancel existing order', () => {
-    const result = processGlfOrder({
-      id: 'GLF-001',
-      status: 'canceled',
-      items: []
-    });
-    assertEqual(result, 'cancelled', 'Cancellation processed');
-    
-    const glf = db.prepare("SELECT status FROM glf_orders WHERE glf_order_id='GLF-001'").get();
-    assertEqual(glf.status, 'cancelled', 'GloriaFood status updated');
-    
-    const po = db.prepare("SELECT order_status,total FROM purchase_orders WHERE id=?").get(
-      db.prepare("SELECT po_id FROM glf_orders WHERE glf_order_id='GLF-001'").get().po_id
-    );
-    assertEqual(po.order_status, 'canceled', 'PO status canceled');
-    assertEqual(po.total, 0, 'PO total zeroed');
-  });
-
-  it('Auto-creates catalog items', () => {
-    const cat = db.prepare("SELECT * FROM catalog WHERE name='불고기 정식'").get();
-    assert(cat, 'Catalog item auto-created');
-    assertEqual(cat.price, 18.99, 'Price from order');
-  });
-
-  it('Reuses existing customer on repeat order', () => {
-    const beforeCount = db.prepare("SELECT COUNT(*) as c FROM customers").get().c;
-    processGlfOrder({
-      id: 'GLF-004',
-      client_first_name: 'John',
-      client_last_name: 'Kim',
-      client_phone: '416-555-9999',
-      total_price: 18.99,
-      status: 'accepted',
-      items: [{ name: '불고기 정식', price: 18.99, quantity: 1, total_item_price: 18.99 }]
-    });
-    const afterCount = db.prepare("SELECT COUNT(*) as c FROM customers").get().c;
-    assertEqual(afterCount, beforeCount, 'No new customer created');
   });
 });
 
@@ -792,6 +482,371 @@ describe('Edge Cases & Data Integrity', () => {
     const po = db.prepare("SELECT * FROM purchase_orders ORDER BY id DESC LIMIT 1").get();
     const items = db.prepare("SELECT COUNT(*) as c FROM po_items WHERE po_id=?").get(po.id);
     assertEqual(items.c, 0, 'Zero items allowed');
+  });
+});
+
+
+describe('GloriaFood 제거 확인', () => {
+  setupTestDB();
+  it('glf_orders 테이블을 만들지 않음', () => {
+    const t = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='glf_orders'").get();
+    assert(!t, 'glf_orders should not exist');
+  });
+  it('소스 코드에 GloriaFood 코드가 남아 있지 않음', () => {
+    for (const f of ['electron/main.js', 'electron/preload.js', 'src/app.js', 'src/index.html']) {
+      const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+      assert(!/glf|gloria/i.test(src), `GloriaFood reference in ${f}`);
+    }
+  });
+});
+
+describe('로컬 날짜 (app.js today/monthAgo)', () => {
+  // app.js의 실제 코드를 읽어서 실행합니다.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+  const pick = name => src.split('\n').find(l => l.startsWith(`const ${name}=`));
+  const ymd = eval('(' + pick('ymd').replace(/^const ymd=/, '').replace(/;$/, '') + ')');
+  it('저녁 9시(토론토)에도 오늘 날짜를 반환', () => {
+    // 2026-12-12 21:30 로컬 시각 → UTC로는 이미 12-13
+    const d = new Date(2026, 11, 12, 21, 30);
+    assertEqual(ymd(d), '2026-12-12', 'local date');
+  });
+  it('자정 직후', () => {
+    assertEqual(ymd(new Date(2026, 0, 1, 0, 5)), '2026-01-01', 'local date');
+  });
+  it('today()가 toISOString을 쓰지 않음', () => {
+    assert(!/toISOString/.test(pick('today')), 'today uses toISOString');
+    assert(!/toISOString/.test(pick('monthAgo')), 'monthAgo uses toISOString');
+  });
+});
+
+describe('DB 위치 설정 (OneDrive)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-test-'));
+  const userData = path.join(tmp, 'userData');
+  fs.mkdirSync(userData);
+
+  it('설정이 없으면 userData 사용', () => {
+    assertEqual(loc.resolveDbPath(userData), path.join(userData, 'inventory.sqlite'), 'default path');
+  });
+  it('config.json의 dbDir 사용', () => {
+    const od = path.join(tmp, 'OneDrive', '경영박사');
+    loc.writeConfig(userData, { dbDir: od });
+    assertEqual(loc.resolveDbPath(userData), path.join(od, 'inventory.sqlite'), 'onedrive path');
+  });
+  it('OneDrive 환경 변수 감지', () => {
+    const od = path.join(tmp, 'OneDrive');
+    fs.mkdirSync(od, { recursive: true });
+    assertEqual(loc.detectOneDrive({ OneDrive: od }, path.join(tmp, 'nohome')), od, 'detect env');
+  });
+  it('홈 폴더 아래 OneDrive - 회사명 폴더 감지', () => {
+    const home = path.join(tmp, 'home');
+    fs.mkdirSync(path.join(home, 'OneDrive - Acme'), { recursive: true });
+    assertEqual(loc.detectOneDrive({}, home), path.join(home, 'OneDrive - Acme'), 'detect home');
+  });
+  it('OneDrive 경로 판별', () => {
+    assert(loc.isInsideOneDrive('C:\\Users\\kim\\OneDrive\\경영박사', {}, path.join(tmp, 'nohome')), 'windows path');
+    assert(!loc.isInsideOneDrive(path.join(tmp, 'local'), {}, path.join(tmp, 'nohome')), 'not onedrive');
+  });
+  it('충돌 사본 감지', () => {
+    const d = path.join(tmp, 'conf'); fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'inventory.sqlite'), '');
+    fs.writeFileSync(path.join(d, 'inventory-DESKTOP-1234.sqlite'), '');
+    fs.writeFileSync(path.join(d, 'inventory.sqlite.lock'), '');
+    const c = loc.findConflictCopies(d);
+    assertEqual(c.length, 1, 'one conflict'); assertEqual(c[0], 'inventory-DESKTOP-1234.sqlite', 'name');
+  });
+  const dbp = path.join(tmp, 'inventory.sqlite');
+  it('같은 컴퓨터의 lock은 경고하지 않음', () => {
+    loc.writeLock(dbp);
+    assertEqual(loc.otherActiveLock(dbp), null, 'own lock');
+  });
+  it('다른 컴퓨터의 최근 lock은 경고', () => {
+    fs.writeFileSync(loc.lockPath(dbp), JSON.stringify({ host: 'OTHER-PC', heartbeat: new Date().toISOString() }));
+    const lk = loc.otherActiveLock(dbp);
+    assert(lk && lk.host === 'OTHER-PC', 'other lock detected');
+  });
+  it('오래된 lock(10분 초과)은 무시', () => {
+    const old = new Date(Date.now() - loc.LOCK_STALE_MS - 1000).toISOString();
+    fs.writeFileSync(loc.lockPath(dbp), JSON.stringify({ host: 'OTHER-PC', heartbeat: old }));
+    assertEqual(loc.otherActiveLock(dbp), null, 'stale');
+  });
+  it('다른 컴퓨터의 lock은 해제하지 않음', () => {
+    fs.writeFileSync(loc.lockPath(dbp), JSON.stringify({ host: 'OTHER-PC', heartbeat: new Date().toISOString() }));
+    loc.releaseLock(dbp);
+    assert(fs.existsSync(loc.lockPath(dbp)), 'kept');
+  });
+  it('DELETE 저널 모드에서 -wal 파일이 생기지 않음', () => {
+    const p = path.join(tmp, 'jm.sqlite');
+    const d = new Database(p); d.pragma('journal_mode = DELETE'); initSchema(d);
+    d.prepare("INSERT INTO catalog (name,price) VALUES ('x',1)").run();
+    assert(!fs.existsSync(p + '-wal'), 'no wal'); d.close();
+  });
+  process.on('exit', () => { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } });
+});
+
+
+describe('입출고 이력 화면 제거 확인', () => {
+  it('메뉴와 화면 코드가 없음', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+    const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+    assert(!html.includes('stockHistory') && !html.includes('입출고 이력'), 'nav removed');
+    assert(!/loadStockHistory|refreshSH/.test(app), 'page code removed');
+  });
+});
+
+describe('PO 영수증 기능 제거 확인', () => {
+  it('영수증 생성 코드가 없음 (인보이스는 유지)', () => {
+    const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+    const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+    assert(!/openReceiptDialog|buildReceiptHTML|genReceipt|receiptNo/.test(app), 'app.js');
+    assert(!/generate-receipt-pdf/.test(main), 'main.js');
+    assert(/window\.genInvoice=/.test(app) && /generate-invoice-pdf/.test(main), 'invoice kept');
+  });
+});
+
+describe('버전 올리기 (scripts/bump-version.js)', () => {
+  const { bump } = require('../scripts/bump-version');
+  it('patch / minor / major', () => {
+    assertEqual(bump('4.7.0', 'patch'), '4.7.1', 'patch');
+    assertEqual(bump('4.7.3', 'minor'), '4.8.0', 'minor');
+    assertEqual(bump('4.7.3', 'major'), '5.0.0', 'major');
+  });
+  it('버전 표기가 모든 파일에서 일치', () => {
+    const v = require('../package.json').version;
+    const short = v.split('.').slice(0, 2).join('.');
+    const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    assert(read('src/index.html').includes(`v${v} |`), 'index.html');
+    assert(read('src/app.js').startsWith(`// 나만의 경영박사 v${short}`), 'app.js');
+    assert(read('build.bat').includes(`v${short}`) && read('setup.bat').includes(`v${short}`), 'bat');
+    assertEqual(JSON.parse(read('package-lock.json')).version, v, 'lock');
+  });
+});
+
+
+describe('material_log 제거 확인', () => {
+  it('앱 코드에서 material_log를 쓰지 않음', () => {
+    for (const f of ['src/app.js', 'seed-load.js', 'seed-data.sql']) {
+      assert(!fs.readFileSync(path.join(__dirname, '..', f), 'utf8').includes('material_log'), f);
+    }
+  });
+});
+
+
+describe('PO 저장 트랜잭션 (electron/po-service.js)', () => {
+  const svc = require('../electron/po-service');
+  setupTestDB();
+  db.pragma('foreign_keys = ON');
+  db.prepare("INSERT INTO customers (cust_id,type,name) VALUES ('C-01','individual','김민수')").run();
+  db.prepare("INSERT INTO catalog (name,price) VALUES ('불고기',18.99),('비빔밥',15.99)").run();
+  const base = { customerId: 1, orderDate: '2026-12-12', discount: 10, discountType: '%', hstRate: 13, paymentMethod: 'CASH',
+    items: [{ catId: 1, name: '불고기', qty: 2, price: 18.99 }, { catId: 2, name: '비빔밥', qty: 1, price: 15.99 }] };
+  let poId;
+
+  it('금액을 main에서 다시 계산', () => {
+    const r = svc.savePO(db, base);
+    poId = r.id;
+    const po = db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(poId);
+    assertClose(po.subtotal, 53.97, 0.001, 'subtotal');
+    assertClose(po.tax_hst, 6.31, 0.001, 'hst on discounted amount (48.57*13%)');
+    assertClose(po.total, 54.88, 0.001, 'total');
+    assertEqual(db.prepare('SELECT COUNT(*) c FROM po_items WHERE po_id=?').get(poId).c, 2, 'items');
+    assertEqual(po.payment_status, 'Unpaid', 'status');
+  });
+  it('품목 저장 중 오류가 나면 PO 전체가 취소됨', () => {
+    const before = db.prepare('SELECT COUNT(*) c FROM purchase_orders').get().c;
+    let failed = false;
+    try { svc.savePO(db, { ...base, items: [{ catId: 999, name: 'x', qty: 1, price: 1 }] }); } catch (e) { failed = true; }
+    assert(failed, 'should fail on FK');
+    assertEqual(db.prepare('SELECT COUNT(*) c FROM purchase_orders').get().c, before, 'no partial PO');
+  });
+  it('수정 실패 시 기존 품목이 그대로 남음', () => {
+    try { svc.savePO(db, { ...base, id: poId, items: [{ catId: 999, name: 'x', qty: 1, price: 1 }] }); } catch (e) { }
+    assertEqual(db.prepare('SELECT COUNT(*) c FROM po_items WHERE po_id=?').get(poId).c, 2, 'items kept');
+  });
+  it('결제 추가 → Partial → Paid', () => {
+    assertEqual(svc.addPayment(db, poId, 20, '2026-12-12', '').status, 'Partial', 'partial');
+    assertEqual(svc.addPayment(db, poId, 34.88, '2026-12-12', '').status, 'Paid', 'paid');
+  });
+  it('PO 금액을 올리면 결제 상태가 Partial로 다시 계산됨', () => {
+    svc.savePO(db, { ...base, id: poId, items: [...base.items, { catId: 2, name: '비빔밥', qty: 1, price: 15.99 }] });
+    const po = db.prepare('SELECT payment_status,paid_amount FROM purchase_orders WHERE id=?').get(poId);
+    assertEqual(po.payment_status, 'Partial', 'recalc after edit');
+    assertClose(po.paid_amount, 54.88, 0.001, 'paid kept');
+  });
+  it('결제 기록 삭제 시 재계산', () => {
+    const logId = db.prepare('SELECT id FROM payment_log WHERE po_id=? ORDER BY id DESC LIMIT 1').get(poId).id;
+    const r = svc.deletePayment(db, poId, logId);
+    assertClose(r.paid, 20, 0.001, 'paid'); assertEqual(r.status, 'Partial', 'status');
+  });
+  it('취소 지정과 해제', () => {
+    svc.savePO(db, { ...base, id: poId, cancelled: true });
+    assertEqual(db.prepare('SELECT payment_status FROM purchase_orders WHERE id=?').get(poId).payment_status, 'Cancelled', 'cancelled');
+    svc.addPayment(db, poId, 1, '2026-12-12', '');
+    assertEqual(db.prepare('SELECT payment_status FROM purchase_orders WHERE id=?').get(poId).payment_status, 'Cancelled', 'stays cancelled');
+    svc.savePO(db, { ...base, id: poId, cancelled: false });
+    assertEqual(db.prepare('SELECT payment_status FROM purchase_orders WHERE id=?').get(poId).payment_status, 'Partial', 'uncancelled → recalculated');
+  });
+  it('할인이 합계보다 크면 거부', () => {
+    let failed = false;
+    try { svc.savePO(db, { ...base, discount: 999, discountType: '$' }); } catch (e) { failed = /Discount/.test(e.message); }
+    assert(failed, 'rejected');
+  });
+  it('PO 삭제 시 품목과 결제 기록도 삭제', () => {
+    svc.deletePO(db, poId);
+    assertEqual(db.prepare('SELECT COUNT(*) c FROM po_items WHERE po_id=?').get(poId).c, 0, 'items');
+    assertEqual(db.prepare('SELECT COUNT(*) c FROM payment_log WHERE po_id=?').get(poId).c, 0, 'payments');
+  });
+  it('원자재: 재고보다 많이 사용하면 변경 없음', () => {
+    db.prepare("INSERT INTO materials (name,quantity) VALUES ('쌀',10)").run();
+    const mid = db.prepare("SELECT id FROM materials WHERE name='쌀'").get().id;
+    assertClose(svc.adjustMaterial(db, mid, 'add', 5).quantity, 15, 0.001, 'add');
+    let failed = false;
+    try { svc.adjustMaterial(db, mid, 'use', 20); } catch (e) { failed = e.message === 'Not enough stock'; }
+    assert(failed, 'not enough');
+    assertClose(db.prepare('SELECT quantity FROM materials WHERE id=?').get(mid).quantity, 15, 0.001, 'unchanged');
+    assertClose(svc.adjustMaterial(db, mid, 'use', 15).quantity, 0, 0.001, 'use all');
+  });
+});
+
+describe('세금 보고서 집계 (app.js의 ACT_PO 사용)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+  const ACT_PO = eval(src.split('\n').find(l => l.startsWith('const ACT_PO=')).replace(/^const ACT_PO=/, '').replace(/;$/, ''));
+  setupTestDB();
+  const ins = db.prepare("INSERT INTO purchase_orders (order_date,discount,discount_type,subtotal,tax_hst,total,payment_status,order_status) VALUES (?,?,?,?,?,?,?,?)");
+  ins.run('2026-03-01', 10, '%', 100, 11.7, 101.7, 'Paid', '');       // 할인 10% → 세전 90
+  ins.run('2026-03-02', 0, '$', 50, 6.5, 56.5, 'Cancelled', '');      // 직접 취소
+  ins.run('2026-03-03', 0, '$', 40, 5.2, 45.2, 'Unpaid', 'canceled'); // 주문 상태 취소
+  ins.run('2026-03-04', 0, '$', 20, 2.6, 22.6, 'Unpaid', '');
+  const q = db.prepare(`SELECT COALESCE(SUM(total-tax_hst),0) sub, COALESCE(SUM(tax_hst),0) hst, COUNT(*) cnt FROM purchase_orders WHERE ${ACT_PO} AND order_date>=? AND order_date<=?`).get('2026-01-01', '2026-12-31');
+  it('세전 매출은 할인 후 금액', () => assertClose(q.sub, 110, 0.001, 'net revenue'));
+  it('취소 주문 제외', () => { assertEqual(q.cnt, 2, 'count'); assertClose(q.hst, 14.3, 0.001, 'hst'); });
+  it('세금 보고서 쿼리가 모두 ACT_PO를 사용', () => {
+    const start = src.indexOf('window.refreshTaxReport'); const end = src.indexOf('window.exportTaxXlsx');
+    const lines = src.slice(start, end).split('\n').filter(l => l.includes('FROM purchase_orders'));
+    assert(lines.length >= 5, 'found queries');
+    for (const l of lines) { assert(l.includes('ACT_PO'), 'missing filter: ' + l.slice(0, 80)); assert(!l.includes('SUM(subtotal)'), 'pre-discount sum'); }
+  });
+});
+
+describe('화면 출력 이스케이프 (app.js)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+  const esc = eval(src.split('\n').find(l => l.startsWith('const esc=')).replace(/^const esc=/, '').replace(/;$/, ''));
+  it('esc()가 특수 문자를 바꿈', () => {
+    assertEqual(esc(`<img src=x onerror="a('b')">&`), '&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;&amp;', 'escaped');
+    assertEqual(esc(null), '', 'null'); assertEqual(esc(12.5), '12.5', 'number');
+  });
+  it('사용자 데이터 필드가 모두 esc()를 거쳐 출력됨', () => {
+    const fields = /\.(name|note|notes|cn|ccid|cph|caddr|phone|address|contact|product_name|pname|cust_id|display|delivery_address|order_date|payment_method|payment_status|date|uom|cat|receipt_path)\b/;
+    const bad = [];
+    let i = 0;
+    while ((i = src.indexOf('${', i)) >= 0) {
+      let d = 0, j = i + 1;
+      for (; j < src.length; j++) { if (src[j] === '{') d++; else if (src[j] === '}') { d--; if (d === 0) break; } }
+      const expr = src.slice(i + 2, j).trim();
+      if (!expr.includes('`') && fields.test(expr) && !/^(esc|fC|fN|encodeURIComponent)\(/.test(expr) && !(/^row\(/.test(expr) && expr.includes('esc(')) && !/===|\?.*:/.test(expr))
+        bad.push(`${src.slice(0, i).split('\n').length}: ${expr}`);
+      i += 2;
+    }
+    assert(bad.length === 0, 'unescaped: ' + bad.slice(0, 5).join(' | '));
+  });
+});
+
+
+describe('고객 ID 채번 (삭제한 번호 재사용 안 함)', () => {
+  const svc = require('../electron/po-service');
+  setupTestDB();
+  it('첫 번호와 접두사', () => {
+    assertEqual(svc.peekCustId(db, 'individual'), 'C-01', 'C');
+    assertEqual(svc.peekCustId(db, 'business'), 'I-01', 'I');
+  });
+  it('연속 등록', () => {
+    assertEqual(svc.addCustomer(db, { type: 'individual', name: 'A' }).custId, 'C-01', '1');
+    assertEqual(svc.addCustomer(db, { type: 'individual', name: 'B' }).custId, 'C-02', '2');
+    assertEqual(svc.addCustomer(db, { type: 'business', name: 'Biz' }).custId, 'I-01', 'biz');
+  });
+  it('마지막 고객을 지워도 같은 ID가 다시 생기지 않음', () => {
+    db.prepare("DELETE FROM customers WHERE cust_id='C-02'").run();
+    assertEqual(svc.peekCustId(db, 'individual'), 'C-03', 'peek');
+    assertEqual(svc.addCustomer(db, { type: 'individual', name: 'C' }).custId, 'C-03', 'no reuse');
+  });
+  it('직접 넣은 큰 번호(샘플 데이터 등) 다음 번호 사용', () => {
+    db.prepare("INSERT INTO customers (cust_id,type,name) VALUES ('C-15','individual','seed')").run();
+    assertEqual(svc.addCustomer(db, { type: 'individual', name: 'D' }).custId, 'C-16', 'after seed');
+  });
+  it('100번 이후도 숫자 순서로 계산', () => {
+    db.prepare("INSERT INTO customers (cust_id,type,name) VALUES ('C-99','individual','x')").run();
+    assertEqual(svc.addCustomer(db, { type: 'individual', name: 'E' }).custId, 'C-100', '100');
+    assertEqual(svc.addCustomer(db, { type: 'individual', name: 'F' }).custId, 'C-101', '101');
+  });
+  it('이름이 없으면 거부하고 번호도 소모하지 않음', () => {
+    let failed = false; try { svc.addCustomer(db, { type: 'individual', name: ' ' }); } catch (e) { failed = true; }
+    assert(failed, 'rejected'); assertEqual(svc.peekCustId(db, 'individual'), 'C-102', 'not consumed');
+  });
+});
+
+describe('대시보드 Net Profit (세전 기준)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+  const dash = src.slice(src.indexOf('// === OVERALL VIEW ==='), src.indexOf('// COMPANY INFO'));
+  it('매출을 세금 제외 금액으로 집계', () => {
+    const revLines = dash.split('\n').filter(l => l.includes('FROM purchase_orders') && /SUM\(total/.test(l));
+    assert(revLines.length >= 2, 'found');
+    for (const l of revLines) assert(l.includes('SUM(total-tax_hst)'), 'pre-tax: ' + l.slice(0, 70));
+  });
+  it('지출은 세금 제외 금액(amount)', () => assert(/SUM\(amount\),0\) as e FROM expenses/.test(dash), 'expense pre-tax'));
+});
+
+describe('차트 라이브러리 내장', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+  it('외부(CDN) 스크립트를 쓰지 않음', () => assert(!/<script[^>]+src="https?:/.test(html), 'no CDN'));
+  it('내장 파일이 존재하고 의존성에 등록됨', () => {
+    const m = html.match(/<script src="(\.\.\/node_modules\/chart\.js\/[^"]+)"/);
+    assert(m, 'script tag');
+    assert(fs.existsSync(path.join(__dirname, '..', 'src', m[1])), 'file exists');
+    assert(require('../package.json').dependencies['chart.js'], 'dependency');
+  });
+});
+
+
+describe('영수증 인식 결과 해석 (electron/receipt-ai.js)', () => {
+  it('설정/초안 테이블 생성', () => {
+    setupTestDB();
+    const t = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name);
+    assert(t.includes('settings') && t.includes('expense_drafts'), 'tables');
+  });
+  const rai = require('../electron/receipt-ai');
+  const mk = fields => ({ status: 'succeeded', analyzeResult: { documents: [{ docType: 'receipt.retailMeal', confidence: 0.98, fields }] } });
+  const cur = n => ({ type: 'currency', valueCurrency: { amount: n, currencyCode: 'CAD' } });
+  it('상호, 날짜, 세전, HST, 합계', () => {
+    const p = rai.parseReceiptResult(mk({ MerchantName: { valueString: 'H Mart' }, TransactionDate: { valueDate: '2026-12-10' },
+      Subtotal: cur(100), TotalTax: cur(13), Total: cur(113) }), '2026-12-12');
+    assertEqual(p.merchant, 'H Mart', 'merchant'); assertEqual(p.date, '2026-12-10', 'date');
+    assertEqual(p.subtotal, 100, 'sub'); assertEqual(p.tax, 13, 'tax'); assertEqual(p.hstRate, 13, 'rate'); assertEqual(p.warnings.length, 0, 'no warnings');
+  });
+  it('Subtotal이 없으면 Total - Tax', () => {
+    const p = rai.parseReceiptResult(mk({ Total: cur(56.5), TotalTax: cur(6.5), TransactionDate: { valueDate: '2026-12-01' }, MerchantName: { valueString: 'Costco' } }));
+    assertClose(p.subtotal, 50, 0.001, 'sub'); assertEqual(p.hstRate, 13, 'rate');
+  });
+  it('세금이 TaxDetails에만 있는 경우 합산', () => {
+    const p = rai.parseReceiptResult(mk({ Total: cur(105), Subtotal: cur(100), MerchantName: { valueString: 'X' }, TransactionDate: { valueDate: '2026-12-01' },
+      TaxDetails: { valueArray: [{ valueObject: { Amount: cur(5) } }] } }));
+    assertEqual(p.tax, 5, 'tax'); assertEqual(p.hstRate, 5, 'GST 5%');
+  });
+  it('세금 정보가 없으면 경고', () => {
+    const p = rai.parseReceiptResult(mk({ Total: cur(20), MerchantName: { valueString: 'Y' } }), '2026-12-12');
+    assertEqual(p.subtotal, 20, 'total as subtotal'); assertEqual(p.tax, 0, 'no tax'); assertEqual(p.date, '2026-12-12', 'fallback date');
+    assert(p.warnings.length >= 2, 'warnings');
+  });
+  it('금액 불일치 경고', () => {
+    const p = rai.parseReceiptResult(mk({ Subtotal: cur(100), TotalTax: cur(13), Total: cur(120), MerchantName: { valueString: 'Z' }, TransactionDate: { valueDate: '2026-12-01' } }));
+    assert(p.warnings.some(w => w.includes('맞지 않습니다')), 'mismatch');
+  });
+  it('영수증이 아니면 오류', () => {
+    let failed = false; try { rai.parseReceiptResult({ analyzeResult: { documents: [] } }); } catch (e) { failed = true; }
+    assert(failed, 'throws');
+  });
+  it('엔드포인트 검사', () => {
+    assertEqual(rai.normalizeEndpoint('https://abc.cognitiveservices.azure.com/'), 'https://abc.cognitiveservices.azure.com', 'trim slash');
+    let failed = false; try { rai.normalizeEndpoint('abc.com'); } catch (e) { failed = true; }
+    assert(failed, 'reject');
   });
 });
 
