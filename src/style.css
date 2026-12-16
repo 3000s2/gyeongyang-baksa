@@ -44,7 +44,7 @@ tr:hover td{background:#FAFAF7;}
 .fg input.error,.fg select.error{border-color:var(--red);box-shadow:0 0 0 2px rgba(192,57,43,0.15);}
 .fg .error-msg{color:var(--red);font-size:0.78em;margin-top:3px;}
 .fg textarea{resize:vertical;min-height:55px;}
-.fg-row{display:flex;gap:12px;}.fg-row .fg{flex:1;}
+.fg-row{display:flex;gap:12px;}.fg-row .fg{flex:1;min-width:0;}
 .filter-bar{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:18px;padding:14px 16px;background:var(--card);border-radius:10px;border:1px solid var(--border);}
 .filter-bar .fg{margin-bottom:0;min-width:130px;}
 .chart-box{background:var(--card);padding:18px;border-radius:10px;border:1px solid var(--border);margin-bottom:18px;}
@@ -89,3 +89,12 @@ tr:hover td{background:#FAFAF7;}
 .ac-item{padding:8px 12px;cursor:pointer;font-size:0.9em;border-bottom:1px solid #f0ede6;}
 .ac-item:hover{background:var(--bg);color:var(--acc);}
 .ac-item:last-child{border-bottom:none;}
+
+/* 시작 화면 (연결 설정 / 로그인 / 오프라인 안내) */
+#gate{position:fixed;inset:0;z-index:5000;background:linear-gradient(135deg,#2C3E50,#4A6572);display:flex;align-items:center;justify-content:center;}
+#gate .gate-box{background:#fff;width:560px;max-width:92vw;max-height:90vh;overflow-y:auto;padding:28px;border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.3);}
+#gate .gate-logo{font-size:1.3em;font-weight:bold;margin-bottom:14px;}
+#gate h3{margin:0 0 14px;padding-bottom:10px;border-bottom:1px solid var(--border);}
+/* 오프라인 보기 전용 안내 띠 */
+#offBar{position:fixed;left:0;right:0;bottom:0;z-index:4000;background:#B9770E;color:#fff;padding:8px 16px;text-align:center;font-size:.88em;}
+#offBar button{margin-left:10px;background:#fff;color:#B9770E;border:none;border-radius:4px;padding:4px 12px;cursor:pointer;font-weight:bold;}

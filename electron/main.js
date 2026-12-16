@@ -1,231 +1,45 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, net, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const Database = require('better-sqlite3');
+const crypto = require('crypto');
 const XLSX = require('xlsx');
 const { autoUpdater } = require('electron-updater');
-const { initSchema } = require('./db-schema');
-const loc = require('./db-location');
+const cloud = require('./cloud');
+const sync = require('./sync');
 const svc = require('./po-service');
+const rai = require('./receipt-ai');
 
-let db, win;
+let win;
 const userDataDir = app.getPath('userData');
-// DB 파일 위치는 config.json 설정을 따릅니다. 설정이 없으면 기존처럼 userData 폴더를 사용합니다.
-let dbPath = loc.resolveDbPath(userDataDir);
-// 자동 백업은 OneDrive 동기화와 분리하기 위해 항상 이 컴퓨터(userData)에 보관합니다.
-const backupDir = path.join(userDataDir, 'auto-backups');
-let lockTimer = null;
+const CACHE_DIR = path.join(userDataDir, 'receipt-cache'); // 내려받은 영수증 사진 (열어 보기용 임시 보관)
 
-// 로컬 시각 기준 타임스탬프 (예: 2026-12-12T21-30-05)
+// 로컬 시간 기준 날짜/시각 (toISOString은 UTC라서 토론토 저녁에는 날짜가 하루 밀립니다)
 function localStamp(d = new Date()) {
   const p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 function localDate(d = new Date()) { return localStamp(d).slice(0, 10); }
+const withTimeout = (p, ms) => Promise.race([Promise.resolve(p).catch(() => { }), new Promise(r => setTimeout(r, ms))]);
 
-function initDB() {
-  db = new Database(dbPath);
-  // OneDrive 같은 동기화 폴더에서는 WAL 모드의 -wal/-shm 파일이 따로 동기화되어 DB가 손상될 수 있습니다.
-  // 그래서 변경 내용이 항상 본 파일에 바로 기록되는 DELETE 모드를 사용합니다.
-  db.pragma('journal_mode = DELETE');
-  db.pragma('synchronous = FULL');
-  db.pragma('cache_size = -64000');
-  db.pragma('temp_store = MEMORY');
-  db.pragma('foreign_keys = ON');
-  initSchema(db);
+// 로그인 전에는 DB가 없습니다. DB가 필요한 요청은 여기서 확인합니다.
+function needDb() {
+  const d = cloud.getDb();
+  if (!d) throw new Error('로그인이 필요합니다.');
+  return d;
 }
-
-function removeSidecars(p) {
-  for (const suf of ['-wal', '-shm']) { try { if (fs.existsSync(p + suf)) fs.unlinkSync(p + suf); } catch (_) { } }
+function needOnline() {
+  if (cloud.getMode() !== 'online') throw new Error('오프라인 보기 전용입니다. 인터넷이 연결되면 다시 시도하세요.');
+  return needDb();
 }
-
-// Auto-backup: keep last 5 backups
-function autoBackup() {
-  try {
-    if (!db) return;
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-    const dest = path.join(backupDir, `auto_${localStamp()}.sqlite`);
-    db.backup(dest).then(() => {
-      const files = fs.readdirSync(backupDir).filter(f => f.startsWith('auto_')).sort().reverse();
-      files.slice(5).forEach(f => { try { fs.unlinkSync(path.join(backupDir, f)); } catch (e) { } });
-    }).catch(() => {
-      try { fs.copyFileSync(dbPath, dest); } catch (e) { }
-    });
-  } catch (e) { console.error('Auto-backup failed:', e); }
-}
-
-// ============================================================
-// DB 위치 (OneDrive) 관리
-// ============================================================
-function startLock() {
-  stopLock();
-  loc.writeLock(dbPath);
-  lockTimer = setInterval(() => loc.writeLock(dbPath), 2 * 60 * 1000);
-}
-function stopLock() {
-  if (lockTimer) { clearInterval(lockTimer); lockTimer = null; }
-}
-
-// 다른 컴퓨터가 같은 DB를 사용 중이면 경고합니다. 계속 열지 여부를 반환합니다.
-async function confirmIfLockedElsewhere(targetPath, parent) {
-  const other = loc.otherActiveLock(targetPath);
-  if (!other) return true;
-  const when = new Date(other.heartbeat).toLocaleString('ko-KR');
-  const r = await dialog.showMessageBox(parent || null, {
-    type: 'warning',
-    title: '다른 컴퓨터에서 사용 중',
-    message: `이 DB는 다른 컴퓨터(${other.host})에서 열려 있는 것으로 보입니다.`,
-    detail: `마지막 확인 시각: ${when}\n\n두 컴퓨터에서 동시에 입력하면 OneDrive가 충돌 사본을 만들고, 한쪽 입력 내용이 다른 파일로 갈라질 수 있습니다.\n가능하면 다른 컴퓨터에서 앱을 먼저 종료한 뒤 OneDrive 동기화가 끝나면 여세요.`,
-    buttons: ['그래도 열기', '종료'], defaultId: 1, cancelId: 1
-  });
-  return r.response === 0;
-}
-
-// 열려 있는 DB(또는 닫힌 파일)를 target 경로로 복사합니다. WAL 내용까지 포함하도록 backup API를 사용합니다.
-async function copyDbTo(srcPath, targetPath) {
-  if (db) { await db.backup(targetPath); return; }
-  const tmp = new Database(srcPath);
-  try { await tmp.backup(targetPath); } finally { tmp.close(); }
-}
-
-// DB 위치를 targetDir로 바꿉니다. 결과: { ok, path } 또는 { ok:false, error }
-async function moveDbTo(targetDir, parent) {
-  const targetPath = path.join(targetDir, loc.DB_FILE);
-  if (path.resolve(targetPath) === path.resolve(dbPath)) return { ok: true, path: dbPath, unchanged: true };
-  fs.mkdirSync(targetDir, { recursive: true });
-
-  let copyDocs = true;
-  if (fs.existsSync(targetPath)) {
-    const r = await dialog.showMessageBox(parent || null, {
-      type: 'question',
-      title: 'DB 파일이 이미 있습니다',
-      message: '선택한 폴더에 이미 경영박사 DB 파일이 있습니다.',
-      detail: '다른 컴퓨터에서 쓰던 데이터라면 "그 파일 사용"을 선택하세요.\n"현재 데이터로 덮어쓰기"를 선택하면 기존 파일은 이 컴퓨터의 자동 백업 폴더에 먼저 보관됩니다.',
-      buttons: ['그 파일 사용', '현재 데이터로 덮어쓰기', '취소'], defaultId: 0, cancelId: 2
-    });
-    if (r.response === 2) return { ok: false, error: 'Cancelled' };
-    copyDocs = r.response === 1;
-    if (!(await confirmIfLockedElsewhere(targetPath, parent))) return { ok: false, error: 'Cancelled' };
-    if (r.response === 1) {
-      fs.mkdirSync(backupDir, { recursive: true });
-      fs.copyFileSync(targetPath, path.join(backupDir, `replaced_${localStamp()}.sqlite`));
-      const tmpTarget = targetPath + '.tmp';
-      await copyDbTo(dbPath, tmpTarget);
-      fs.renameSync(tmpTarget, targetPath);
-    }
-  } else if (fs.existsSync(dbPath)) {
-    const tmpTarget = targetPath + '.tmp';
-    await copyDbTo(dbPath, tmpTarget);
-    fs.renameSync(tmpTarget, targetPath);
-  }
-
-  // 영수증과 발행 문서 폴더도 새 위치로 복사합니다. 같은 이름의 파일이 이미 있으면 건드리지 않습니다.
-  if (copyDocs) {
-    for (const sub of ['지출영수증', '발행문서', '영수증_받은편지함']) {
-      const src = path.join(path.dirname(dbPath), sub);
-      if (fs.existsSync(src)) fs.cpSync(src, path.join(targetDir, sub), { recursive: true, force: false, errorOnExist: false });
-    }
-  }
-
-  // 이전 위치의 DB를 닫고 새 위치에서 엽니다. 이전 파일은 지우지 않고 그대로 둡니다.
-  stopLock();
-  if (db) { loc.releaseLock(dbPath); try { db.close(); } catch (_) { } db = null; }
-  const cfg = loc.readConfig(userDataDir);
-  cfg.dbDir = path.resolve(targetDir) === path.resolve(userDataDir) ? undefined : targetDir;
-  loc.writeConfig(userDataDir, cfg);
-  dbPath = targetPath;
-  removeSidecars(dbPath);
-  initDB();
-  startLock();
-  return { ok: true, path: dbPath };
-}
-
-// 처음 실행할 때 한 번만 OneDrive 사용 여부를 묻습니다.
-async function askInitialLocation() {
-  const cfg = loc.readConfig(userDataDir);
-  if (cfg.dbDir || cfg.locationAsked) return;
-  const od = loc.detectOneDrive();
-  if (!od) return;
-  const suggested = path.join(od, loc.ONEDRIVE_SUBFOLDER);
-  const r = await dialog.showMessageBox({
-    type: 'question',
-    title: 'DB 저장 위치',
-    message: 'OneDrive 폴더에 데이터를 저장할까요?',
-    detail: `OneDrive에 저장하면 다른 컴퓨터에서도 같은 데이터를 사용할 수 있고, 클라우드에도 보관됩니다.\n\n권장 위치: ${suggested}\n\n이 설정은 나중에 "백업 / 복원" 화면에서 바꿀 수 있습니다.`,
-    buttons: ['OneDrive에 저장 (권장)', '다른 폴더 선택', '이 컴퓨터에만 저장'], defaultId: 0, cancelId: 2
-  });
-  cfg.locationAsked = true;
-  loc.writeConfig(userDataDir, cfg);
-  let dir = null;
-  if (r.response === 0) dir = suggested;
-  else if (r.response === 1) {
-    const f = await dialog.showOpenDialog({ defaultPath: od, properties: ['openDirectory', 'createDirectory'] });
-    if (!f.canceled && f.filePaths.length) dir = f.filePaths[0];
-  }
-  if (dir) {
-    try { await moveDbTo(dir, null); }
-    catch (e) { dialog.showErrorBox('DB 위치 설정 실패', e.message); }
-  }
-}
-
-function openDatabaseWithRecovery() {
-  try {
-    initDB();
-    db.prepare("SELECT count(*) FROM sqlite_master").get();
-  } catch (e) {
-    console.error('DB init error:', e.message);
-    try { if (db) db.close(); } catch (_) { }
-    db = null;
-
-    // Try removing leftover WAL/SHM files
-    try {
-      removeSidecars(dbPath);
-      initDB();
-      db.prepare("SELECT count(*) FROM sqlite_master").get();
-      console.log('DB recovered by removing WAL/SHM files');
-    } catch (e2) {
-      console.error('DB corrupted, attempting recovery from backup...');
-      try { if (db) db.close(); } catch (_) { }
-      db = null;
-      // 손상된 파일은 지우지 않고 이름을 바꿔 보관합니다.
-      try { if (fs.existsSync(dbPath)) fs.renameSync(dbPath, `${dbPath}.broken-${localStamp()}`); } catch (_) { }
-      // 이름을 바꾸지 못했다면(파일이 잠겨 있거나 OneDrive에서 아직 내려받지 못한 경우) 덮어쓰지 않고 멈춥니다.
-      if (fs.existsSync(dbPath)) throw new Error(`DB 파일을 열 수 없습니다: ${dbPath}\n${e2.message}\n\nOneDrive 동기화가 끝났는지, 다른 프로그램이 파일을 사용 중인지 확인한 뒤 다시 실행하세요.`);
-      if (fs.existsSync(backupDir)) {
-        const backups = fs.readdirSync(backupDir).filter(f => f.startsWith('auto_')).sort().reverse();
-        for (const bf of backups) {
-          try {
-            const testDb = new Database(path.join(backupDir, bf), { readonly: true });
-            testDb.prepare("SELECT count(*) FROM sqlite_master").get();
-            testDb.close();
-            fs.copyFileSync(path.join(backupDir, bf), dbPath);
-            removeSidecars(dbPath);
-            initDB();
-            console.log('DB recovered from backup:', bf);
-            break;
-          } catch (e3) { continue; }
-        }
-      }
-      // If still no db, create fresh
-      if (!db) {
-        console.log('Creating fresh database...');
-        removeSidecars(dbPath);
-        initDB();
-      }
-    }
-  }
+// 오류를 { ok:false, error }로 바꿔서 화면에 돌려줍니다.
+const svcCall = async fn => { try { return await fn(); } catch (err) { return { ok: false, error: friendlyError(err) }; } };
+function friendlyError(err) {
+  const m = String((err && err.message) || err);
+  if (cloud.isNetworkError(err) || /Connection terminated|connect ETIMEDOUT|ECONNRESET/i.test(m)) return '인터넷 연결이 끊겼거나 Supabase에 접속할 수 없습니다. 연결을 확인한 뒤 다시 시도하세요.\n(' + m + ')';
+  return m;
 }
 
 app.whenReady().then(async () => {
-  await askInitialLocation();
-  if (!db) {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    if (!(await confirmIfLockedElsewhere(dbPath, null))) { app.quit(); return; }
-    try { openDatabaseWithRecovery(); }
-    catch (e) { dialog.showErrorBox('DB 열기 실패', e.message); app.quit(); return; }
-    startLock();
-  }
-
   win = new BrowserWindow({
     width: 1400, height: 900,
     title: '나만의 경영박사',
@@ -233,15 +47,27 @@ app.whenReady().then(async () => {
     webPreferences: { preload: path.join(__dirname, 'preload.js') }
   });
   win.loadFile(path.join(__dirname, '../src/index.html'));
+  // Windows에서 파일 선택 창 같은 대화상자가 닫힌 뒤 입력칸에 글자가 안 들어가는 문제를 막기 위해,
+  // 창이 다시 활성화될 때마다 화면(webContents)에 키보드 포커스를 돌려줍니다.
+  win.on('focus', () => { if (!win.isDestroyed()) win.webContents.focus(); });
+  // 창을 닫을 때 마지막 백업을 한 번 합니다. (최대 20초)
+  win.on('close', (e) => {
+    if (closingAfterBackup || cloud.getMode() !== 'online') return;
+    e.preventDefault();
+    closingAfterBackup = true;
+    sendBackupStatus({ state: 'closing' });
+    withTimeout(backupNow('quit'), 20000).finally(() => { if (!win.isDestroyed()) win.close(); });
+  });
 
   // ---- Menu Bar ----
   const menuTemplate = [
     {
       label: '파일 (File)',
       submenu: [
-        { label: '💾 백업', click: () => { win.webContents.send('menu-action', 'backup'); } },
-        { label: '📂 복원', click: () => { win.webContents.send('menu-action', 'restore'); } },
+        { label: '💾 지금 백업', click: () => { win.webContents.send('menu-action', 'backup'); } },
+        { label: '🗂 백업 · 연결 설정', click: () => { win.webContents.send('menu-action', 'settings'); } },
         { type: 'separator' },
+        { label: '로그아웃', click: () => { win.webContents.send('menu-action', 'logout'); } },
         { label: '종료', accelerator: 'CmdOrCtrl+Q', click: () => app.quit() }
       ]
     },
@@ -303,8 +129,8 @@ app.whenReady().then(async () => {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
-  autoBackup();
-  setInterval(autoBackup, 30 * 60 * 1000);
+  // 30분마다 로컬 백업 (온라인일 때만)
+  setInterval(() => { backupNow('auto').catch(() => { }); }, 30 * 60 * 1000);
 
   // ---- Auto-Updater ----
   // GitHub Release(공개된 것)에 새 버전이 있으면 화면 위쪽에 알림을 띄웁니다.
@@ -339,148 +165,247 @@ app.whenReady().then(async () => {
   setInterval(() => checkForUpdates(false), 4 * 60 * 60 * 1000);
 });
 
-// DB query/run
-ipcMain.handle('db-query', (e, sql, p = []) => {
-  try { return { ok: true, data: db.prepare(sql).all(...p) }; }
-  catch (err) { return { ok: false, error: err.message, data: [] }; }
+// ============================================================
+// 화면의 SQL 실행 (app.js). 로그인 전이거나 오프라인이면 오류를 돌려줍니다.
+// ============================================================
+ipcMain.handle('db-query', async (e, sql, p = []) => {
+  try { return { ok: true, data: await needDb().query(sql, p) }; }
+  catch (err) { return { ok: false, error: friendlyError(err), data: [] }; }
 });
 
-ipcMain.handle('db-run', (e, sql, p = []) => {
+ipcMain.handle('db-run', async (e, sql, p = []) => {
   try {
-    const info = db.prepare(sql).run(...p);
-    return { ok: true, changes: info.changes, lastInsertRowid: Number(info.lastInsertRowid) };
-  } catch (err) { return { ok: false, error: err.message }; }
+    const r = await needDb().run(sql, p);
+    return { ok: true, changes: r.changes, rows: r.rows };
+  } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 
 // 여러 단계 저장 작업 (트랜잭션). 오류는 { ok:false, error }로 돌려줍니다.
-const svcCall = fn => { try { return fn(); } catch (err) { return { ok: false, error: err.message }; } };
-ipcMain.handle('po-save', (e, data) => svcCall(() => svc.savePO(db, data)));
-ipcMain.handle('po-delete', (e, id) => svcCall(() => svc.deletePO(db, id)));
-ipcMain.handle('payment-add', (e, poId, amount, date, note) => svcCall(() => svc.addPayment(db, poId, amount, date, note)));
-ipcMain.handle('payment-delete', (e, poId, logId) => svcCall(() => svc.deletePayment(db, poId, logId)));
-ipcMain.handle('customer-peek-id', (e, type) => svcCall(() => ({ ok: true, custId: svc.peekCustId(db, type) })));
-ipcMain.handle('customer-add', (e, data) => svcCall(() => svc.addCustomer(db, data)));
-ipcMain.handle('material-adjust', (e, id, type, qty) => svcCall(() => svc.adjustMaterial(db, id, type, qty)));
+ipcMain.handle('po-save', (e, data) => svcCall(() => svc.savePO(needDb(), data)));
+ipcMain.handle('po-delete', (e, id) => svcCall(() => svc.deletePO(needDb(), id)));
+ipcMain.handle('payment-add', (e, poId, amount, date, note) => svcCall(() => svc.addPayment(needDb(), poId, amount, date, note)));
+ipcMain.handle('payment-delete', (e, poId, logId) => svcCall(() => svc.deletePayment(needDb(), poId, logId)));
+ipcMain.handle('customer-peek-id', (e, type) => svcCall(async () => ({ ok: true, custId: await svc.peekCustId(needDb(), type) })));
+ipcMain.handle('customer-add', (e, data) => svcCall(() => svc.addCustomer(needDb(), data)));
+ipcMain.handle('material-adjust', (e, id, type, qty) => svcCall(() => svc.adjustMaterial(needDb(), id, type, qty)));
 
-// Backup/Restore
-ipcMain.handle('backup-db', async () => {
-  const ts = localStamp();
-  const r = await dialog.showSaveDialog({ defaultPath: `경영박사_백업_${ts}.sqlite`, filters: [{ name: 'SQLite', extensions: ['sqlite', 'db'] }] });
-  if (!r.canceled && r.filePath) {
-    try { await db.backup(r.filePath); return { ok: true, path: r.filePath }; }
-    catch (e) { try { fs.copyFileSync(dbPath, r.filePath); return { ok: true, path: r.filePath }; } catch (e2) { return { ok: false, error: e2.message }; } }
-  }
-  return { ok: false };
-});
-
-ipcMain.handle('restore-db', async () => {
-  const r = await dialog.showOpenDialog({ filters: [{ name: 'SQLite', extensions: ['sqlite', 'db'] }], properties: ['openFile'] });
-  if (!r.canceled && r.filePaths.length > 0) {
-    try {
-      const t = new Database(r.filePaths[0], { readonly: true }); t.prepare("SELECT count(*) FROM sqlite_master").get(); t.close();
-      autoBackup();
-      db.close(); db = null; fs.copyFileSync(r.filePaths[0], dbPath); removeSidecars(dbPath); initDB();
-      return { ok: true };
-    } catch (err) { try { initDB(); } catch (e) { } return { ok: false, error: 'Invalid file: ' + err.message }; }
-  }
-  return { ok: false };
-});
-
-// DB Info
-ipcMain.handle('db-info', () => {
-  try {
-    const s = fs.statSync(dbPath);
-    const cats = db.prepare("SELECT COUNT(*) as c FROM catalog").get().c;
-    const custs = db.prepare("SELECT COUNT(*) as c FROM customers").get().c;
-    const pos = db.prepare("SELECT COUNT(*) as c FROM purchase_orders").get().c;
-    const mats = db.prepare("SELECT COUNT(*) as c FROM materials").get().c;
-    const exps = db.prepare("SELECT COUNT(*) as c FROM expenses").get().c;
-    let bkCount = 0, bkLatest = '-';
-    if (fs.existsSync(backupDir)) {
-      const bks = fs.readdirSync(backupDir).filter(f => f.startsWith('auto_')).sort().reverse();
-      bkCount = bks.length;
-      if (bks.length > 0) {
-        const m = bks[0].match(/^auto_(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})/);
-        bkLatest = m ? `${m[1]} ${m[2]}:${m[3]}` : bks[0];
-      }
-    }
-    return { ok: true, fileSize: s.size, path: dbPath, counts: { catalog: cats, customers: custs, orders: pos, materials: mats, expenses: exps }, backup: { count: bkCount, latest: bkLatest, dir: backupDir } };
-  } catch (err) { return { ok: false, error: err.message }; }
-});
 
 // ============================================================
-// 파일 보관 폴더 (DB와 같은 폴더 아래에 두므로 OneDrive에 함께 동기화됩니다)
+// 영수증 사진 (Supabase Storage)
+// DB에는 Storage 경로(예: 2026/12/20261215_식자재_ab12cd.jpg)를 저장합니다. 여러 장이면 '|'로 이어 붙입니다.
 // ============================================================
-const DOC_DIRS = { receipts: '지출영수증', issued: '발행문서', inbox: '영수증_받은편지함' };
-function docsDir(kind) {
-  const dir = path.join(path.dirname(dbPath), DOC_DIRS[kind]);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+const IMG_EXT = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.pdf'];
+
+// Storage 경로가 우리 형식인지 확인합니다. (폴더 밖을 가리키는 경로 거부)
+function checkStoragePath(p) {
+  const s = String(p || '');
+  if (!s || s.includes('..') || s.startsWith('/') || s.includes('\\')) throw new Error('잘못된 영수증 경로입니다.');
+  return s;
 }
-// DB 폴더 기준 상대 경로를 실제 경로로 바꿉니다. DB 폴더 밖을 가리키는 경로는 거부합니다.
-function resolveInDbDir(rel) {
-  const base = path.resolve(path.dirname(dbPath));
-  const full = path.resolve(base, String(rel || ''));
-  if (full !== base && !full.startsWith(base + path.sep)) throw new Error('Invalid path');
-  return full;
+const cachePath = p => path.join(CACHE_DIR, ...checkStoragePath(p).split('/'));
+const backupPhotoPath = p => path.join(cloud.backupDir(), 'receipts', ...checkStoragePath(p).split('/'));
+
+// 사진이 크면 줄여서 JPEG로 바꿉니다. (Storage 용량 1GB 절약 + Azure 4MB 제한)
+// PDF, HEIC, TIFF는 그대로 둡니다.
+function shrinkImage(buf, ext) {
+  if (['.pdf', '.heic', '.heif', '.tif', '.tiff', '.gif'].includes(ext)) return { buf, ext };
+  const img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) return { buf, ext };
+  const { width, height } = img.getSize();
+  const maxDim = Math.max(width, height);
+  if (buf.length <= 1.5 * 1024 * 1024 && maxDim <= 2400) return { buf, ext };
+  const scale = Math.min(1, 2400 / maxDim);
+  let out = img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }).toJPEG(85);
+  if (out.length > rai.MAX_UPLOAD_BYTES) out = img.resize({ width: Math.round(width * scale * 0.7), quality: 'good' }).toJPEG(75);
+  return { buf: out, ext: '.jpg' };
 }
 
-function safeFilePart(name, fallback) {
-  return (name || fallback).replace(/[^a-zA-Z0-9가-힣ㄱ-ㅎㅏ-ㅣ\s_-]/g, '').replace(/\s+/g, '_').slice(0, 50) || fallback;
-}
-// folder 안에서 겹치지 않는 파일 경로를 만듭니다. (이름이 같으면 (2), (3)...)
-function uniqueDest(folder, base, ext) {
-  let dest = path.join(folder, base + ext), num = 1;
-  while (fs.existsSync(dest)) { num++; dest = path.join(folder, `${base}(${num})${ext}`); }
-  return dest;
-}
-// 파일 이동 (다른 드라이브여도 동작하도록 실패하면 복사 후 삭제)
-function moveFile(src, dest) {
-  try { fs.renameSync(src, dest); }
-  catch (e) { fs.copyFileSync(src, dest); fs.unlinkSync(src); }
+// 파일 하나를 줄여서 Storage에 올리고, 열어 보기용 캐시에도 저장합니다.
+async function uploadReceiptFile(src, name, date) {
+  const { buf, ext } = shrinkImage(fs.readFileSync(src), path.extname(src).toLowerCase());
+  const sp = cloud.storagePathFor(name, ext, date);
+  await cloud.uploadBuffer(sp, buf, ext);
+  try { fs.mkdirSync(path.dirname(cachePath(sp)), { recursive: true }); fs.writeFileSync(cachePath(sp), buf); } catch (_) { }
+  return { path: sp, buf, ext };
 }
 
-// 지출 영수증 파일을 DB 폴더의 '지출영수증'에 복사하고, 상대 경로를 돌려줍니다.
+// Expense에 영수증 첨부: 파일을 골라 바로 올립니다.
 ipcMain.handle('upload-receipt', async (e, expName, expDate) => {
-  const r = await dialog.showOpenDialog(win, { filters: [{ name: 'Images/PDF', extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'pdf', 'heic'] }], properties: ['openFile', 'multiSelections'] });
+  try { needOnline(); } catch (err) { return { ok: false, error: err.message }; }
+  const r = await dialog.showOpenDialog(win, { filters: [{ name: 'Images/PDF', extensions: IMG_EXT.map(x => x.slice(1)) }], properties: ['openFile', 'multiSelections'] });
   if (r.canceled || !r.filePaths.length) return { ok: false };
   try {
-    const destFolder = docsDir('receipts');
-    const safeName = safeFilePart(expName, 'receipt');
-    const dateStr = (expDate || localDate()).replace(/-/g, '');
-    const results = [];
+    const files = [];
     for (const src of r.filePaths) {
-      const ext = path.extname(src).toLowerCase();
-      const dest = uniqueDest(destFolder, `${dateStr}_${safeName}`, ext);
-      fs.copyFileSync(src, dest);
-      results.push({ path: `${DOC_DIRS.receipts}/${path.basename(dest)}`, filename: path.basename(dest) });
+      const u = await uploadReceiptFile(src, expName, expDate || localDate());
+      files.push({ path: u.path, filename: path.basename(src) });
     }
-    return { ok: true, files: results };
-  } catch (err) { return { ok: false, error: err.message }; }
+    return { ok: true, files };
+  } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 
-// 지출 영수증 열기 (상대 경로)
-ipcMain.handle('open-receipt', async (e, rel) => {
+// 영수증 사진의 로컬 파일 위치를 찾습니다: 캐시 → 백업 폴더 → (온라인이면) 내려받기
+async function localReceipt(p) {
+  for (const f of [cachePath(p), backupPhotoPath(p)]) { try { if (fs.statSync(f).isFile()) return f; } catch (_) { } }
+  if (cloud.getMode() !== 'online') throw new Error('이 사진은 로컬 백업에 없습니다. 인터넷이 연결되면 다시 시도하세요.');
+  return cloud.downloadToFile(p, cachePath(p));
+}
+
+ipcMain.handle('open-receipt', async (e, p) => {
   try {
-    const full = resolveInDbDir(rel);
-    if (!fs.existsSync(full)) return { ok: false, error: `파일을 찾을 수 없습니다: ${rel}\nOneDrive 동기화가 끝났는지 확인하세요.` };
-    const err = await shell.openPath(full);
+    const f = await localReceipt(p);
+    const err = await shell.openPath(f);
     return err ? { ok: false, error: err } : { ok: true };
-  } catch (err) { return { ok: false, error: err.message }; }
+  } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 
-// 보관 폴더 열기: kind = 'receipts' | 'issued' | 'inbox'
-ipcMain.handle('open-docs-folder', async (e, kind) => {
+// ============================================================
+// 영수증 자동 인식 (Azure Document Intelligence) → Expense 초안
+// 초안(expense_drafts)과 사진은 Supabase에 저장되므로 다른 컴퓨터에서도 이어서 확인할 수 있습니다.
+// ============================================================
+async function getSetting(k, d = '') { const r = await needDb().one('SELECT value FROM settings WHERE key=?', [k]); return r ? r.value : d; }
+async function setSetting(k, v) { await needOnline().run('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [k, String(v)]); }
+const usageKey = () => `azure_di_usage_${localDate().slice(0, 7)}`;
+async function aiUsage() { return { month: localDate().slice(0, 7), count: Number(await getSetting(usageKey(), '0')) || 0, limit: rai.FREE_MONTHLY_LIMIT }; }
+// 사용량은 여러 컴퓨터에서 동시에 늘 수 있으므로 DB 안에서 1을 더합니다.
+async function bumpUsage() {
+  await needOnline().run("INSERT INTO settings (key,value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(settings.value AS INTEGER)+1 AS TEXT)", [usageKey()]);
+}
+
+ipcMain.handle('ai-settings-get', () => svcCall(async () => ({
+  ok: true, endpoint: await getSetting('azure_di_endpoint'), hasKey: !!(await getSetting('azure_di_key')), usage: await aiUsage()
+})));
+ipcMain.handle('ai-settings-save', (e, endpoint, key) => svcCall(async () => {
+  await setSetting('azure_di_endpoint', endpoint ? rai.normalizeEndpoint(endpoint) : '');
+  if (key) await setSetting('azure_di_key', String(key).trim());
+  return { ok: true };
+}));
+ipcMain.handle('ai-test', async (e, endpoint, key) => {
   try {
-    if (!DOC_DIRS[kind]) return { ok: false, error: 'Unknown folder' };
-    const err = await shell.openPath(docsDir(kind));
-    return err ? { ok: false, error: err } : { ok: true };
-  } catch (err) { return { ok: false, error: err.message }; }
+    return await rai.testConnection(net.fetch, endpoint || await getSetting('azure_di_endpoint'), (key || await getSetting('azure_di_key')).trim());
+  } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 
-ipcMain.handle('docs-folders', () => {
-  const base = path.dirname(dbPath);
-  return { ok: true, receipts: path.join(base, DOC_DIRS.receipts), issued: path.join(base, DOC_DIRS.issued), inbox: path.join(base, DOC_DIRS.inbox) };
+function sendProgress(p) { if (win && !win.isDestroyed()) win.webContents.send('ai-progress', p); }
+
+// 이전에 같은 가맹점으로 저장한 지출 이름을 찾아 기본값으로 씁니다. (예: H-Mart → 식자재)
+async function suggestName(merchant) {
+  if (!merchant) return '';
+  const r = await needDb().one("SELECT name FROM expenses WHERE note LIKE ? ORDER BY id DESC LIMIT 1", [`%가맹점: ${merchant}%`]);
+  return r ? r.name : merchant;
+}
+
+// 파일 하나 처리: Storage에 올리고, Azure로 인식하고, 초안을 만듭니다.
+async function processReceiptFile(src) {
+  const db = needOnline();
+  const orig = fs.readFileSync(src);
+  const hash = crypto.createHash('sha1').update(orig).digest('hex');
+  if (await db.one('SELECT id FROM expense_drafts WHERE file_hash=?', [hash])) return { skipped: 'duplicate' };
+  const u = await uploadReceiptFile(src, path.basename(src, path.extname(src)), localDate());
+  let draftId;
+  try {
+    draftId = (await db.one('INSERT INTO expense_drafts (file_rel,file_hash,source_name,date,created_by) VALUES (?,?,?,?,?) RETURNING id',
+      [u.path, hash, path.basename(src), localDate(), (cloud.getUser() || {}).email || ''])).id;
+  } catch (err) {
+    await cloud.removeObjects([u.path]).catch(() => { });
+    if (/duplicate key|unique/i.test(err.message)) return { skipped: 'duplicate' }; // 다른 컴퓨터에서 같은 사진을 동시에 올린 경우
+    throw err;
+  }
+  try {
+    const usage = await aiUsage();
+    if (usage.count >= usage.limit) throw new Error(`이번 달 무료 한도(${usage.limit}장)를 모두 사용했습니다. 다음 달에 다시 시도하거나 직접 입력하세요.`);
+    await bumpUsage();
+    const result = await rai.analyzeReceipt(net.fetch, await getSetting('azure_di_endpoint'), await getSetting('azure_di_key'), u.buf);
+    const p = rai.parseReceiptResult(result, localDate());
+    await db.run('UPDATE expense_drafts SET merchant=?,name=?,date=?,subtotal=?,tax=?,total=?,hst_rate=?,warnings=?,items_json=? WHERE id=?',
+      [p.merchant, await suggestName(p.merchant), p.date, p.subtotal, p.tax, p.total, p.hstRate, p.warnings.join('\n'), JSON.stringify(p.items || []), draftId]);
+    return { draftId };
+  } catch (err) {
+    await db.run('UPDATE expense_drafts SET error=? WHERE id=?', [friendlyError(err), draftId]).catch(() => { });
+    return { draftId, error: err.message };
+  }
+}
+
+ipcMain.handle('ai-import-files', async () => {
+  try {
+    needOnline();
+    if (!(await getSetting('azure_di_endpoint')) || !(await getSetting('azure_di_key'))) throw new Error('Company Info에서 Azure 엔드포인트와 키를 먼저 저장하세요.');
+    const r = await dialog.showOpenDialog(win, { filters: [{ name: 'Receipts', extensions: IMG_EXT.filter(x => x !== '.gif').map(x => x.slice(1)) }], properties: ['openFile', 'multiSelections'] });
+    if (r.canceled || !r.filePaths.length) return { ok: false, error: 'Cancelled' };
+    const res = { processed: 0, duplicates: 0, errors: 0 };
+    for (let i = 0; i < r.filePaths.length; i++) {
+      sendProgress({ done: i, total: r.filePaths.length, current: path.basename(r.filePaths[i]) });
+      const x = await processReceiptFile(r.filePaths[i]);
+      if (x.skipped) res.duplicates++; else { res.processed++; if (x.error) res.errors++; }
+    }
+    sendProgress({ done: r.filePaths.length, total: r.filePaths.length, current: '' });
+    return { ok: true, ...res };
+  } catch (err) { sendProgress({ done: 1, total: 1, current: '' }); return { ok: false, error: friendlyError(err) }; }
+});
+
+ipcMain.handle('ai-pending-count', () => svcCall(async () => ({
+  ok: true, pending: Number((await needDb().one("SELECT COUNT(*) AS c FROM expense_drafts WHERE status='pending'")).c) || 0
+})));
+
+ipcMain.handle('ai-drafts-list', () => svcCall(async () => {
+  const rows = await needDb().query("SELECT * FROM expense_drafts WHERE status='pending' ORDER BY id");
+  for (const r of rows) {
+    r.thumb = '';
+    try {
+      const img = nativeImage.createFromPath(await localReceipt(r.file_rel));
+      if (!img.isEmpty()) r.thumb = img.resize({ width: 220 }).toDataURL();
+    } catch (e) { }
+  }
+  return { ok: true, drafts: rows };
+}));
+
+// 초안 저장 → Expense 생성 (DB 함수 save_receipt_draft가 한 번에 처리합니다)
+ipcMain.handle('ai-draft-save', (e, id, d) => svcCall(async () => {
+  const tax = Math.round((Number(d.tax) || 0) * 100) / 100;
+  // 품목 라인: 화면에서 고친 값을 받아 HST를 과세 라인 비율로 다시 나눕니다. (합계가 영수증 HST와 같아지도록)
+  const lines = rai.allocateTax((Array.isArray(d.items) ? d.items : [])
+    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unitPrice: Number(i.unitPrice) || 0, amount: Math.round((Number(i.amount) || 0) * 100) / 100, taxable: !!i.taxable }))
+    .filter(i => i.description || i.amount), tax);
+  const items = lines.map(l => ({ description: l.description, qty: l.qty, unit_price: l.unitPrice, amount: l.amount, taxable: l.taxable ? 1 : 0, hst: l.hst }));
+  const r = await needOnline().one('SELECT save_receipt_draft(?,?,?,?,?,?,?,CAST(? AS JSONB)) AS expense_id',
+    [id, String(d.name || '').trim(), d.date || '', Math.round((Number(d.amount) || 0) * 100) / 100, Number(d.hstRate) || 0, tax, d.note || '', JSON.stringify(items)]);
+  return { ok: true, expenseId: Number(r.expense_id) };
+}));
+
+// Expense의 품목 라인 조회
+ipcMain.handle('expense-items', (e, expenseId) => svcCall(async () => ({
+  ok: true, items: await needDb().query('SELECT * FROM expense_items WHERE expense_id=? ORDER BY line_no,id', [expenseId])
+})));
+
+// 가져오기 취소: 올린 사진과 초안을 지웁니다. 같은 사진을 나중에 다시 가져올 수 있습니다.
+// (이미 사용한 Azure 무료 사용량은 돌아오지 않습니다)
+async function cancelDraft(dr) {
+  const db = needOnline();
+  const del = await db.run("DELETE FROM expense_drafts WHERE id=? AND status='pending'", [dr.id]);
+  if (del.changes) {
+    try { await cloud.removeObjects([dr.file_rel]); } catch (_) { /* 사진이 남아도 목록에는 다시 나타나지 않습니다 */ }
+    try { fs.unlinkSync(cachePath(dr.file_rel)); } catch (_) { }
+  }
+}
+ipcMain.handle('ai-draft-cancel', (e, id) => svcCall(async () => {
+  const dr = await needOnline().one("SELECT * FROM expense_drafts WHERE id=? AND status='pending'", [id]);
+  if (dr) await cancelDraft(dr);
+  return { ok: true };
+}));
+ipcMain.handle('ai-drafts-cancel-all', () => svcCall(async () => {
+  const rows = await needOnline().query("SELECT * FROM expense_drafts WHERE status='pending'");
+  const failed = [];
+  for (const dr of rows) { try { await cancelDraft(dr); } catch (err) { failed.push(dr.source_name || dr.id); } }
+  return { ok: true, cancelled: rows.length - failed.length, failed };
+}));
+
+ipcMain.handle('ai-draft-open', async (e, id) => {
+  try {
+    const dr = await needDb().one('SELECT file_rel FROM expense_drafts WHERE id=?', [id]);
+    if (!dr) return { ok: false, error: 'Not found' };
+    const err = await shell.openPath(await localReceipt(dr.file_rel));
+    return err ? { ok: false, error: err } : { ok: true };
+  } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 
 // HTML을 숨겨진 창에서 그린 뒤 Letter 용지 PDF로 만듭니다. (인보이스)
@@ -501,11 +426,13 @@ async function renderHtmlToPdf(htmlContent) {
   }
 }
 
+let lastPdfDir = null;
 async function savePdf(pdfData, defaultName) {
-  // 기본 저장 위치는 DB 폴더의 '발행문서'입니다. (인보이스) (OneDrive에 함께 동기화)
-  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(docsDir('issued'), defaultName), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  // 기본 저장 위치는 '문서' 폴더이고, 마지막으로 저장한 폴더를 기억합니다.
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(lastPdfDir || app.getPath('documents'), defaultName), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (r.canceled || !r.filePath) return { ok: false };
   fs.writeFileSync(r.filePath, pdfData);
+  lastPdfDir = path.dirname(r.filePath);
   shell.openPath(r.filePath);
   return { ok: true, path: r.filePath };
 }
@@ -585,209 +512,19 @@ ipcMain.handle('export-tax-xlsx', async (e, data) => {
     return { ok: true, path: r.filePath };
   } catch (err) { return { ok: false, error: err.message }; }
 });
-
-// ============================================================
-// 영수증 자동 인식 (Azure Document Intelligence) → Expense 초안
-// ============================================================
-const crypto = require('crypto');
-const { nativeImage } = require('electron');
-const rai = require('./receipt-ai');
-const IMG_EXT = ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.pdf'];
-const PENDING_SUB = '대기중';
-
-function getSetting(k, d = '') { const r = db.prepare('SELECT value FROM settings WHERE key=?').get(k); return r ? r.value : d; }
-function setSetting(k, v) { db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v)); }
-const usageKey = () => `azure_di_usage_${localDate().slice(0, 7)}`;
-function aiUsage() { return { month: localDate().slice(0, 7), count: Number(getSetting(usageKey(), '0')) || 0, limit: rai.FREE_MONTHLY_LIMIT }; }
-
-ipcMain.handle('ai-settings-get', () => svcCall(() => ({
-  ok: true, endpoint: getSetting('azure_di_endpoint'), hasKey: !!getSetting('azure_di_key'), usage: aiUsage()
-})));
-ipcMain.handle('ai-settings-save', (e, endpoint, key) => svcCall(() => {
-  setSetting('azure_di_endpoint', endpoint ? rai.normalizeEndpoint(endpoint) : '');
-  if (key) setSetting('azure_di_key', String(key).trim());
-  return { ok: true };
-}));
-ipcMain.handle('ai-test', async (e, endpoint, key) => {
-  try {
-    return await rai.testConnection(net.fetch, endpoint || getSetting('azure_di_endpoint'), (key || getSetting('azure_di_key')).trim());
-  } catch (err) { return { ok: false, error: err.message }; }
-});
-
-// Azure로 보낼 이미지 준비: 4MB를 넘거나 너무 크면 줄여서 JPEG로 보냅니다. (원본 파일은 그대로 보관)
-function prepareUpload(buf, ext) {
-  if (ext === '.pdf' || ext === '.heic' || ext === '.heif' || ext === '.tif' || ext === '.tiff') return buf;
-  const img = nativeImage.createFromBuffer(buf);
-  if (img.isEmpty()) return buf;
-  const { width, height } = img.getSize();
-  const maxDim = Math.max(width, height);
-  if (buf.length <= 3.5 * 1024 * 1024 && maxDim <= 3000) return buf;
-  const scale = Math.min(1, 2400 / maxDim);
-  let out = img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }).toJPEG(85);
-  if (out.length > rai.MAX_UPLOAD_BYTES) out = img.resize({ width: Math.round(width * scale * 0.7), quality: 'good' }).toJPEG(75);
-  return out;
-}
-
-function sendProgress(p) { if (win && !win.isDestroyed()) win.webContents.send('ai-progress', p); }
-
-// 이전에 같은 가맹점으로 저장한 지출 이름을 찾아 기본값으로 씁니다. (예: H-Mart → 식자재)
-function suggestName(merchant) {
-  if (!merchant) return '';
-  const r = db.prepare("SELECT name FROM expenses WHERE note LIKE ? ORDER BY id DESC LIMIT 1").get(`%가맹점: ${merchant}%`);
-  return r ? r.name : merchant;
-}
-
-// 파일 하나 처리: 대기 폴더로 옮기고, Azure로 인식하고, 초안을 만듭니다.
-async function processReceiptFile(src, moveOriginal) {
-  const ext = path.extname(src).toLowerCase();
-  const buf = fs.readFileSync(src);
-  const hash = crypto.createHash('sha1').update(buf).digest('hex');
-  // 예전에 '제외'한 사진을 다시 올리면 새로 인식합니다. (저장했거나 확인 대기 중인 사진만 중복으로 봅니다)
-  db.prepare("DELETE FROM expense_drafts WHERE file_hash=? AND status='discarded'").run(hash);
-  if (db.prepare('SELECT id FROM expense_drafts WHERE file_hash=?').get(hash)) {
-    if (moveOriginal) { const dup = path.join(docsDir('inbox'), '처리됨'); fs.mkdirSync(dup, { recursive: true }); moveFile(src, uniqueDest(dup, path.basename(src, ext), ext)); }
-    return { skipped: 'duplicate' };
-  }
-  const pendingDir = path.join(docsDir('receipts'), PENDING_SUB);
-  fs.mkdirSync(pendingDir, { recursive: true });
-  const dest = uniqueDest(pendingDir, `${localStamp()}_${safeFilePart(path.basename(src, ext), 'receipt')}`, ext);
-  if (moveOriginal) moveFile(src, dest); else fs.copyFileSync(src, dest);
-  const rel = `${DOC_DIRS.receipts}/${PENDING_SUB}/${path.basename(dest)}`;
-  const draftId = Number(db.prepare('INSERT INTO expense_drafts (file_rel,file_hash,source_name,date) VALUES (?,?,?,?)')
-    .run(rel, hash, path.basename(src), localDate()).lastInsertRowid);
-  try {
-    const u = aiUsage();
-    if (u.count >= u.limit) throw new Error(`이번 달 무료 한도(${u.limit}장)를 모두 사용했습니다. 다음 달에 다시 시도하거나 직접 입력하세요.`);
-    const upload = prepareUpload(buf, ext);
-    setSetting(usageKey(), u.count + 1);
-    const result = await rai.analyzeReceipt(net.fetch, getSetting('azure_di_endpoint'), getSetting('azure_di_key'), upload);
-    const p = rai.parseReceiptResult(result, localDate());
-    db.prepare('UPDATE expense_drafts SET merchant=?,name=?,date=?,subtotal=?,tax=?,total=?,hst_rate=?,warnings=?,items_json=? WHERE id=?')
-      .run(p.merchant, suggestName(p.merchant), p.date, p.subtotal, p.tax, p.total, p.hstRate, p.warnings.join('\n'), JSON.stringify(p.items || []), draftId);
-    return { draftId };
-  } catch (err) {
-    db.prepare('UPDATE expense_drafts SET error=? WHERE id=?').run(err.message, draftId);
-    return { draftId, error: err.message };
-  }
-}
-
-async function processReceiptFiles(files, moveOriginal) {
-  if (!getSetting('azure_di_endpoint') || !getSetting('azure_di_key')) throw new Error('Company Info에서 Azure 엔드포인트와 키를 먼저 저장하세요.');
-  const res = { processed: 0, duplicates: 0, errors: 0 };
-  for (let i = 0; i < files.length; i++) {
-    sendProgress({ done: i, total: files.length, current: path.basename(files[i]) });
-    const r = await processReceiptFile(files[i], moveOriginal);
-    if (r.skipped) res.duplicates++; else if (r.error) { res.errors++; res.processed++; } else res.processed++;
-  }
-  sendProgress({ done: files.length, total: files.length, current: '' });
-  return { ok: true, ...res };
-}
-
-ipcMain.handle('ai-import-files', async () => {
-  try {
-    const r = await dialog.showOpenDialog(win, { filters: [{ name: 'Receipts', extensions: IMG_EXT.map(x => x.slice(1)) }], properties: ['openFile', 'multiSelections'] });
-    if (r.canceled || !r.filePaths.length) return { ok: false, error: 'Cancelled' };
-    return await processReceiptFiles(r.filePaths, false);
-  } catch (err) { return { ok: false, error: err.message }; }
-});
-
-// 받은편지함 폴더(휴대폰 OneDrive 스캔 저장 위치)의 새 파일을 처리합니다. 처리한 파일은 '지출영수증/대기중'으로 옮깁니다.
-ipcMain.handle('ai-import-inbox', async () => {
-  try {
-    const inbox = docsDir('inbox');
-    const files = fs.readdirSync(inbox).map(f => path.join(inbox, f))
-      .filter(f => fs.statSync(f).isFile() && IMG_EXT.includes(path.extname(f).toLowerCase()));
-    if (!files.length) return { ok: true, processed: 0, duplicates: 0, errors: 0, empty: true };
-    return await processReceiptFiles(files, true);
-  } catch (err) { return { ok: false, error: err.message }; }
-});
-
-ipcMain.handle('ai-inbox-count', () => svcCall(() => {
-  const inbox = docsDir('inbox');
-  const n = fs.readdirSync(inbox).filter(f => IMG_EXT.includes(path.extname(f).toLowerCase()) && fs.statSync(path.join(inbox, f)).isFile()).length;
-  const pending = db.prepare("SELECT COUNT(*) c FROM expense_drafts WHERE status='pending'").get().c;
-  return { ok: true, inbox: n, pending };
-}));
-
-ipcMain.handle('ai-drafts-list', () => svcCall(() => {
-  const rows = db.prepare("SELECT * FROM expense_drafts WHERE status='pending' ORDER BY id").all();
-  for (const r of rows) {
-    r.thumb = '';
-    try {
-      const full = resolveInDbDir(r.file_rel);
-      const img = nativeImage.createFromPath(full);
-      if (!img.isEmpty()) r.thumb = img.resize({ width: 220 }).toDataURL();
-    } catch (e) { }
-  }
-  return { ok: true, drafts: rows };
-}));
-
-// 초안 저장 → Expense 생성. 영수증 파일은 '지출영수증/날짜_이름.확장자'로 옮겨 연결합니다.
-ipcMain.handle('ai-draft-save', (e, id, d) => svcCall(() => {
-  const dr = db.prepare("SELECT * FROM expense_drafts WHERE id=? AND status='pending'").get(id);
-  if (!dr) throw new Error('이미 처리된 항목입니다.');
-  const name = String(d.name || '').trim();
-  if (!name) throw new Error('Expense Name을 입력하세요.');
-  if (!d.date) throw new Error('날짜를 입력하세요.');
-  const amount = Math.round((Number(d.amount) || 0) * 100) / 100;
-  const rate = Number(d.hstRate) || 0;
-  const tax = Math.round((Number(d.tax) || 0) * 100) / 100;
-  // 품목 라인: 화면에서 고친 값을 받아 HST를 과세 라인 비율로 다시 나눕니다. (합계가 영수증 HST와 같아지도록)
-  const lines = rai.allocateTax((Array.isArray(d.items) ? d.items : [])
-    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unitPrice: Number(i.unitPrice) || 0, amount: Math.round((Number(i.amount) || 0) * 100) / 100, taxable: !!i.taxable }))
-    .filter(i => i.description || i.amount), tax);
-  const src = resolveInDbDir(dr.file_rel);
-  const ext = path.extname(src).toLowerCase();
-  const dest = uniqueDest(docsDir('receipts'), `${String(d.date).replace(/-/g, '')}_${safeFilePart(name, 'receipt')}`, ext);
-  const rel = `${DOC_DIRS.receipts}/${path.basename(dest)}`;
-  let expenseId;
-  db.transaction(() => {
-    expenseId = Number(db.prepare("INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,0,0,?,0,0,?)")
-      .run(name, amount, d.date, d.note || '', rel, tax, rate).lastInsertRowid);
-    const insItem = db.prepare('INSERT INTO expense_items (expense_id,line_no,description,qty,unit_price,amount,taxable,hst) VALUES (?,?,?,?,?,?,?,?)');
-    lines.forEach((l, i) => insItem.run(expenseId, i + 1, l.description, l.qty, l.unitPrice, l.amount, l.taxable ? 1 : 0, l.hst));
-    db.prepare("UPDATE expense_drafts SET status='saved',expense_id=?,file_rel=? WHERE id=?").run(expenseId, rel, id);
-    if (fs.existsSync(src)) moveFile(src, dest); // 파일 이동이 실패하면 트랜잭션 전체가 취소됩니다.
-  })();
-  return { ok: true, expenseId };
-}));
-
-// Expense의 품목 라인 조회
-ipcMain.handle('expense-items', (e, expenseId) => svcCall(() => ({
-  ok: true, items: db.prepare('SELECT * FROM expense_items WHERE expense_id=? ORDER BY line_no,id').all(expenseId)
-})));
-
-// 초안 제외: 파일은 지우지 않고 받은편지함의 '제외됨' 폴더로 옮깁니다.
-ipcMain.handle('ai-draft-discard', (e, id) => svcCall(() => {
-  const dr = db.prepare("SELECT * FROM expense_drafts WHERE id=? AND status='pending'").get(id);
-  if (!dr) return { ok: true };
-  const src = resolveInDbDir(dr.file_rel);
-  const dir = path.join(docsDir('inbox'), '제외됨'); fs.mkdirSync(dir, { recursive: true });
-  const ext = path.extname(src);
-  const dest = uniqueDest(dir, path.basename(src, ext), ext);
-  if (fs.existsSync(src)) moveFile(src, dest);
-  db.prepare("UPDATE expense_drafts SET status='discarded',file_rel=? WHERE id=?").run(`${DOC_DIRS.inbox}/제외됨/${path.basename(dest)}`, id);
-  return { ok: true };
-}));
-
-ipcMain.handle('ai-draft-open', async (e, id) => {
-  try {
-    const dr = db.prepare('SELECT file_rel FROM expense_drafts WHERE id=?').get(id);
-    if (!dr) return { ok: false, error: 'Not found' };
-    const err = await shell.openPath(resolveInDbDir(dr.file_rel));
-    return err ? { ok: false, error: err } : { ok: true };
-  } catch (err) { return { ok: false, error: err.message }; }
-});
-
 // ============================================================
 // GOOGLE MAPS API (Geocoding + Directions)
 // ============================================================
-const { net } = require('electron');
+async function gmapKey() {
+  const ci = cloud.getDb() ? await cloud.getDb().one('SELECT gmap_api_key FROM company_info WHERE id=1') : null;
+  return ci && ci.gmap_api_key ? ci.gmap_api_key : '';
+}
 ipcMain.handle('gmap-geocode', async (e, address) => {
-  const ci = db.prepare("SELECT gmap_api_key FROM company_info WHERE id=1").get();
-  if (!ci || !ci.gmap_api_key) return { ok: false, error: 'No Google Maps API key' };
+  let key = '';
+  try { key = await gmapKey(); } catch (_) { }
+  if (!key) return { ok: false, error: 'No Google Maps API key' };
   return new Promise((resolve) => {
-    const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${ci.gmap_api_key}`;
+    const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${encodeURIComponent(key)}`;
     const request = net.request(url);
     let body = '';
     request.on('response', (response) => {
@@ -810,10 +547,11 @@ ipcMain.handle('gmap-geocode', async (e, address) => {
 });
 
 ipcMain.handle('gmap-directions', async (e, origin, destination, waypoints) => {
-  const ci = db.prepare("SELECT gmap_api_key FROM company_info WHERE id=1").get();
-  if (!ci || !ci.gmap_api_key) return { ok: false, error: 'No Google Maps API key' };
+  let key = '';
+  try { key = await gmapKey(); } catch (_) { }
+  if (!key) return { ok: false, error: 'No Google Maps API key' };
   return new Promise((resolve) => {
-    let url = `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&key=${ci.gmap_api_key}`;
+    let url = `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&key=${encodeURIComponent(key)}`;
     if (waypoints && waypoints.length > 0) {
       url += `&waypoints=optimize:true|${waypoints.map(w => encodeURIComponent(w)).join('|')}`;
     }
@@ -849,6 +587,22 @@ ipcMain.handle('gmap-directions', async (e, origin, destination, waypoints) => {
   });
 });
 
+// ---- 확인/알림 창 ----
+// 화면의 window.confirm / window.alert는 Windows에서 닫힌 뒤 입력칸이 먹통이 되는 Electron 문제가 있습니다.
+// 그래서 같은 동작(동기식)을 Electron 대화상자로 대신 보여 줍니다.
+ipcMain.on('dlg-confirm', (e, msg) => {
+  const parent = BrowserWindow.fromWebContents(e.sender) || win;
+  const r = dialog.showMessageBoxSync(parent, { type: 'question', buttons: ['확인', '취소'], defaultId: 0, cancelId: 1, title: '나만의 경영박사', message: String(msg ?? '') });
+  e.returnValue = r === 0;
+  if (parent && !parent.isDestroyed()) parent.webContents.focus();
+});
+ipcMain.on('dlg-alert', (e, msg) => {
+  const parent = BrowserWindow.fromWebContents(e.sender) || win;
+  dialog.showMessageBoxSync(parent, { type: 'info', buttons: ['확인'], title: '나만의 경영박사', message: String(msg ?? '') });
+  e.returnValue = true;
+  if (parent && !parent.isDestroyed()) parent.webContents.focus();
+});
+
 // ---- Auto-Update ----
 let updState = 'idle';   // idle | checking | available | downloading | downloaded
 let updManual = false;   // 사용자가 직접 '업데이트 확인'을 눌렀는지
@@ -875,9 +629,8 @@ ipcMain.handle('update-download', () => {
   return { ok: true };
 });
 ipcMain.handle('update-install', () => {
-  // 설치 전에 DB를 닫고 lock을 해제합니다. (will-quit에서도 처리하지만 먼저 정리)
-  try { autoBackup(); } catch (e) { }
-  setTimeout(() => autoUpdater.quitAndInstall(false, true), 300);
+  // 설치 전에 로컬 백업을 한 번 하고(최대 15초 기다림) 다시 시작합니다.
+  withTimeout(backupNow('update'), 15000).finally(() => { closingAfterBackup = true; autoUpdater.quitAndInstall(false, true); });
   return { ok: true };
 });
 ipcMain.handle('update-open-notes', (e, version) => {
@@ -890,54 +643,192 @@ ipcMain.handle('get-app-version', () => {
   return { version: app.getVersion() };
 });
 
-// ---- DB 위치 (OneDrive) IPC ----
-ipcMain.handle('db-location-info', () => {
-  const od = loc.detectOneDrive();
-  const dir = path.dirname(dbPath);
-  return {
-    ok: true,
-    path: dbPath,
-    dir,
-    isDefault: path.resolve(dir) === path.resolve(userDataDir),
-    inOneDrive: loc.isInsideOneDrive(dir),
-    oneDrive: od,
-    suggested: od ? path.join(od, loc.ONEDRIVE_SUBFOLDER) : null,
-    conflicts: loc.findConflictCopies(dir)
-  };
-});
-
-ipcMain.handle('db-change-location', async (e, mode) => {
-  try {
-    let dir = null;
-    if (mode === 'local') dir = userDataDir;
-    else if (mode === 'onedrive') {
-      const od = loc.detectOneDrive();
-      if (!od) return { ok: false, error: 'OneDrive 폴더를 찾을 수 없습니다.' };
-      dir = path.join(od, loc.ONEDRIVE_SUBFOLDER);
-    } else {
-      const od = loc.detectOneDrive();
-      const f = await dialog.showOpenDialog(win, { defaultPath: od || undefined, properties: ['openDirectory', 'createDirectory'] });
-      if (f.canceled || !f.filePaths.length) return { ok: false, error: 'Cancelled' };
-      dir = f.filePaths[0];
-    }
-    const r = await moveDbTo(dir, win);
-    if (r.ok) autoBackup();
-    return r;
-  } catch (err) {
-    // 실패하면 기존 위치의 DB를 다시 엽니다.
-    if (!db) { try { initDB(); startLock(); } catch (_) { } }
-    return { ok: false, error: err.message };
+// ============================================================
+// Supabase 연결 · 로그인 · 오프라인
+// ============================================================
+ipcMain.handle('app-state', async () => {
+  // 처음 한 번은 저장된 로그인으로 자동 접속을 시도합니다.
+  if (cloud.getMode() === 'none' && !resumedOnce) {
+    resumedOnce = true;
+    const s = await cloud.resume();
+    if (s.mode === 'online') backupNow('login').catch(() => { });
+    return s;
   }
+  return cloud.state();
+});
+let resumedOnce = false;
+
+ipcMain.handle('cloud-test', async (e, conf) => {
+  try { await cloud.testConnection(conf); return { ok: true }; }
+  catch (err) { return { ok: false, error: friendlyError(err) }; }
+});
+ipcMain.handle('cloud-save-config', async (e, conf) => {
+  try {
+    const c = await cloud.testConnection(conf);
+    await cloud.logout();
+    cloud.saveConfig(c);
+    return { ok: true, ...cloud.state() };
+  } catch (err) { return { ok: false, error: friendlyError(err) }; }
+});
+// 직원 컴퓨터용 연결 파일 만들기 / 불러오기
+ipcMain.handle('cloud-export-config', async () => {
+  try {
+    if (!cloud.isConfigured()) throw new Error('연결 설정이 없습니다.');
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), '경영박사-연결설정.json'), filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (r.canceled || !r.filePath) return { ok: false };
+    fs.writeFileSync(r.filePath, JSON.stringify(cloud.exportConfigObject(), null, 2), 'utf8');
+    return { ok: true, path: r.filePath };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('cloud-import-config', async () => {
+  try {
+    const r = await dialog.showOpenDialog(win, { filters: [{ name: 'JSON', extensions: ['json'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths.length) return { ok: false };
+    const o = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
+    await cloud.logout();
+    cloud.importConfigObject(o);
+    return { ok: true, path: r.filePaths[0], ...cloud.state() };
+  } catch (err) { return { ok: false, error: err.message }; }
 });
 
-// 창을 닫을 때와 메뉴의 종료(Ctrl+Q)로 끝낼 때 모두 lock을 해제하고 DB를 닫습니다.
-function shutdownDB() {
-  stopLock();
-  loc.releaseLock(dbPath);
-  if (db) { try { db.close(); } catch (_) { } db = null; }
+ipcMain.handle('cloud-login', async (e, email, password) => {
+  const r = await cloud.login(email, password);
+  if (r.ok) backupNow('login').catch(() => { });
+  return r;
+});
+ipcMain.handle('cloud-logout', async () => {
+  if (cloud.getMode() === 'online') await withTimeout(backupNow('logout'), 15000);
+  return cloud.logout();
+});
+ipcMain.handle('cloud-offline', async () => {
+  try { return { ok: true, ...(await cloud.goOffline()) }; } catch (err) { return { ok: false, error: err.message }; }
+});
+// 오프라인에서 다시 접속 시도 (저장된 로그인 사용)
+ipcMain.handle('cloud-reconnect', async () => {
+  resumedOnce = true;
+  const s = await cloud.resume();
+  if (s.mode === 'online') backupNow('login').catch(() => { });
+  return s;
+});
+
+// ============================================================
+// 로컬 자동 백업 (사용자가 고른 폴더)
+// - gyeongyang-backup.sqlite : 가장 최근 사본 (인터넷이 없을 때 보기 전용으로 엽니다)
+// - history/backup-날짜.sqlite : 하루 한 개, 14일치 보관
+// - receipts/ : 영수증 사진 사본
+// ============================================================
+let backupRunning = null;
+let closingAfterBackup = false;
+function sendBackupStatus(p) { if (win && !win.isDestroyed()) win.webContents.send('backup-status', p); }
+
+function backupNow(reason) {
+  if (cloud.getMode() !== 'online') return Promise.resolve({ ok: false, error: '온라인일 때만 백업할 수 있습니다.' });
+  if (backupRunning) return backupRunning;
+  backupRunning = (async () => {
+    sendBackupStatus({ state: 'running', reason });
+    try {
+      const db = needOnline();
+      const file = cloud.backupFile();
+      const counts = await sync.backupToSqlite(db, file);
+      try { sync.keepDailyCopy(file); } catch (_) { }
+      // 영수증 사진: 백업 폴더에 없는 것만 내려받습니다. (창을 닫을 때는 시간이 걸리므로 건너뜀)
+      let photos = 0, photoErrors = 0;
+      if (reason !== 'quit' && reason !== 'update') {
+        for (const p of await sync.receiptPaths(db)) {
+          let dest;
+          try { dest = backupPhotoPath(p); } catch (_) { continue; }
+          if (fs.existsSync(dest)) continue;
+          try {
+            const cached = cachePath(p);
+            if (fs.existsSync(cached)) { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(cached, dest); }
+            else await cloud.downloadToFile(p, dest);
+            photos++;
+          } catch (_) { photoErrors++; }
+        }
+      }
+      const res = { ok: true, at: new Date().toISOString(), file, counts, photos, photoErrors };
+      sendBackupStatus({ state: 'done', ...res });
+      return res;
+    } catch (err) {
+      const res = { ok: false, error: friendlyError(err) };
+      sendBackupStatus({ state: 'error', ...res });
+      return res;
+    } finally { backupRunning = null; }
+  })();
+  return backupRunning;
 }
-app.on('will-quit', shutdownDB);
-app.on('window-all-closed', () => {
-  shutdownDB();
+
+ipcMain.handle('backup-now', () => backupNow('manual'));
+ipcMain.handle('backup-choose-dir', async () => {
+  const r = await dialog.showOpenDialog(win, { title: '자동 백업 폴더 선택', defaultPath: cloud.backupDir(), properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths.length) return { ok: false };
+  const dir = r.filePaths[0];
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, '.write-test');
+    fs.writeFileSync(probe, 'ok'); fs.unlinkSync(probe);
+  } catch (err) { return { ok: false, error: `이 폴더에는 저장할 수 없습니다: ${err.message}` }; }
+  cloud.setBackupDir(dir);
+  if (cloud.getMode() === 'online') backupNow('dir-changed').catch(() => { });
+  return { ok: true, ...cloud.state() };
+});
+ipcMain.handle('backup-open-dir', async () => {
+  fs.mkdirSync(cloud.backupDir(), { recursive: true });
+  const err = await shell.openPath(cloud.backupDir());
+  return err ? { ok: false, error: err } : { ok: true };
+});
+
+// 데이터 현황 (설정 화면)
+ipcMain.handle('db-info', () => svcCall(async () => {
+  const db = needDb();
+  const counts = {};
+  for (const [k, t] of [['catalog', 'catalog'], ['customers', 'customers'], ['orders', 'purchase_orders'], ['materials', 'materials'], ['expenses', 'expenses']]) {
+    counts[k] = Number((await db.one(`SELECT COUNT(*) AS c FROM ${t}`)).c) || 0;
+  }
+  return { ok: true, counts, ...cloud.state() };
+}));
+
+// 예전 버전(로컬 DB 파일) 또는 백업 파일의 데이터를 Supabase로 가져옵니다. (Supabase가 비어 있을 때만)
+ipcMain.handle('import-old-db', async () => {
+  try {
+    const db = needOnline();
+    if (!(await sync.isCloudEmpty(db))) throw new Error('Supabase에 이미 데이터가 있습니다. 가져오기는 비어 있는 DB에만 할 수 있습니다.');
+    // 예전 버전이 DB를 두던 위치를 기본값으로 보여 줍니다.
+    let defaultPath = userDataDir;
+    try {
+      const old = JSON.parse(fs.readFileSync(path.join(userDataDir, 'config.json'), 'utf8'));
+      if (old.dbDir) defaultPath = old.dbDir;
+    } catch (_) { }
+    const r = await dialog.showOpenDialog(win, { title: '가져올 DB 파일 선택 (inventory.sqlite 또는 백업 파일)', defaultPath, filters: [{ name: 'SQLite', extensions: ['sqlite', 'db'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths.length) return { ok: false };
+    const file = r.filePaths[0];
+    const base = path.dirname(file);
+    const opts = {
+      oldBaseDir: base,
+      backupReceiptsDir: path.join(base, 'receipts'),
+      uploadReceipt: async (local) => {
+        sendProgress({ done: 0, total: 1, current: path.basename(local) });
+        const m = path.basename(local).match(/^(\d{4})(\d{2})(\d{2})_/);
+        const date = m ? `${m[1]}-${m[2]}-${m[3]}` : localDate();
+        // 백업에서 복원하는 경우 Storage 경로를 그대로 유지합니다.
+        const rel = path.relative(opts.backupReceiptsDir, local);
+        if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+          const sp = rel.split(path.sep).join('/');
+          const ext = path.extname(local).toLowerCase();
+          try { await cloud.uploadBuffer(sp, fs.readFileSync(local), ext); return sp; }
+          catch (e) { if (!/exists|Duplicate/i.test(e.message)) throw e; return sp; }
+        }
+        return (await uploadReceiptFile(local, path.basename(local, path.extname(local)).replace(/^\d{8}_/, ''), date)).path;
+      }
+    };
+    const res = await sync.importFromSqlite(db, file, opts);
+    sendProgress({ done: 1, total: 1, current: '' });
+    backupNow('import').catch(() => { });
+    return { ok: true, ...res };
+  } catch (err) { sendProgress({ done: 1, total: 1, current: '' }); return { ok: false, error: friendlyError(err) }; }
+});
+
+app.on('window-all-closed', async () => {
+  try { const d = cloud.getDb(); if (d) await d.close(); } catch (_) { }
   if (process.platform !== 'darwin') app.quit();
 });

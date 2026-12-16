@@ -1,6 +1,6 @@
 {
   "name": "gyeongyang-baksa",
-  "version": "4.12.0",
+  "version": "5.0.0",
   "description": "나만의 경영박사 — Business Management App",
   "author": "3000s2",
   "main": "electron/main.js",
@@ -18,12 +18,15 @@
     "test:node": "node scripts/run-tests.js --node"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
     "better-sqlite3": "^11.0.0",
     "chart.js": "^4.6.3",
     "electron-updater": "^6.3.9",
+    "pg": "^8.23.1",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "electron": "^28.0.0",
     "electron-builder": "^25.1.8"
   },
@@ -43,7 +46,8 @@
       "!tests/**",
       "!seed-*",
       "!ISSUES.md",
-      "!CLAUDE.md"
+      "!CLAUDE.md",
+      "!supabase/**"
     ],
     "publish": {
       "provider": "github",

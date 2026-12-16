@@ -1,5 +1,20 @@
-// 나만의 경영박사 v4.12
+// 나만의 경영박사 v5.0
+// SQL 작성 규칙: 이 파일의 SQL은 Supabase(PostgreSQL)와 오프라인 사본(SQLite)에서 모두 실행됩니다.
+// 그래서 두 DB에서 같은 뜻인 문법만 씁니다. 예) 월: SUBSTR(date,1,7) / 검색: LOWER(col) LIKE LOWER(?) / 새 id: INSERT ... RETURNING id
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
+// Windows Electron 문제: 브라우저 기본 confirm/alert 창을 닫은 뒤 입력칸에 글자가 안 들어갑니다.
+// 같은 사용법(동기식)을 유지하면서 Electron 대화상자로 바꿔 보여 줍니다. (electron/main.js의 dlg-confirm / dlg-alert)
+if(window.api?.confirmSync){window.confirm=m=>window.api.confirmSync(m);window.alert=m=>{window.api.alertSync(m);};}
+// DB 저장(apiRun)이 실패하면 알려 줍니다. (오프라인 보기 전용이거나 인터넷이 끊긴 경우 등)
+// DB 조회(apiQuery)가 인터넷 문제로 실패하면 화면 아래에 안내 띠를 보여 줍니다.
+const apiQuery=async(sql,params)=>{const r=await window.api.query(sql,params);if(r&&r.ok===false&&/인터넷|Supabase에 접속/.test(r.error||''))showConnLost();return r;};
+function showConnLost(){
+  if(document.getElementById('offBar')||window._appMode!=='online')return;
+  const b=document.createElement('div');b.id='offBar';
+  b.innerHTML='⚠️ 인터넷 연결이 끊겼거나 Supabase에 접속할 수 없습니다. <button onclick="doReconnect()">🔌 다시 연결 / 오프라인 보기</button>';
+  document.body.appendChild(b);
+}
+const apiRun=async(sql,params)=>{const r=await window.api.run(sql,params);if(r&&r.ok===false)alert('저장하지 못했습니다.\n'+(r.error||''));return r;};
 const fC=n=>'$'+Number(n||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2})+' CAD';
 const fN=n=>Number(n||0).toLocaleString();
 // 날짜는 모두 이 컴퓨터의 로컬 시간 기준으로 계산합니다. (toISOString()은 UTC라서 저녁에 하루가 밀립니다.)
@@ -72,12 +87,13 @@ if(window.api?.onUpdateStatus){
 if(window.api?.onMenuAction){
   window.api.onMenuAction((action)=>{
     switch(action){
-      case 'backup': nav('backup',document.querySelector('.nav[onclick*="backup"]')); window.doBackup?.(); break;
-      case 'restore': nav('backup',document.querySelector('.nav[onclick*="backup"]')); window.doRestore?.(); break;
+      case 'backup': if(window._appMode)window.api.backupNow().then(r=>updToast(r.ok?'✅ 로컬 백업을 저장했습니다':'⚠️ '+esc(r.error||'백업 실패'),r.ok?'#27AE60':'#C0392B',4000)); break;
+      case 'settings': if(window._appMode)nav('backup',document.querySelector('.nav[onclick*="backup"]')); break;
+      case 'logout': if(window._appMode)window.doLogout?.(); break;
       case 'guide': openM(`<h3>📖 사용 가이드</h3>
         <div style="max-height:60vh;overflow-y:auto;line-height:1.8">
           <h4>📊 대시보드</h4><p>매출 현황, 인기 제품, 저재고 알림을 한눈에 확인합니다.</p>
-          <h4>🧪 원자재 관리</h4><p>원자재 등록, 입고/사용에 따른 수량 조정, 저재고 알림 설정.</p>
+          <h4>📦 재고관리</h4><p>재고 품목 등록, 입고/사용에 따른 수량 조정, 저재고 알림 설정.</p>
           <h4>🏢 거래처 관리</h4><p>개인(C)/거래처(I) 고객 등록. 거래처는 할인율과 Invoice 발행 가능.</p>
           <h4>📦 제품 등록</h4><p>판매 제품(메뉴) 등록 및 가격 설정.</p>
           <h4>📋 PO Create</h4><p>주문 생성, 결제 관리, 배달 상태 추적. 🚚 배달전 버튼으로 미배달 주문만 필터링.</p>
@@ -86,7 +102,7 @@ if(window.api?.onMenuAction){
           <h4>📊 세금 보고서</h4><p>T2125 기반 세금 보고 자료 생성. Excel 내보내기 가능.</p>
           <h4>🚚 배달 최적화</h4><p>Google Maps 기반 배달 경로 최적화. Settings에서 API Key 설정 필요.</p>
           <h4>🔄 업데이트</h4><p>새 버전이 나오면 화면 맨 위에 알림이 뜹니다. [업데이트]를 누르면 내려받고, [지금 재시작해서 설치]를 누르면 설치됩니다. 직접 확인하려면 도움말 메뉴의 '업데이트 확인'이나 왼쪽 아래 버전 표시를 누르세요.</p>
-          <h4>💾 백업 / 복원</h4><p>수동 백업 및 복원. 자동 백업은 30분마다 이 컴퓨터에 저장됩니다. DB 저장 위치(OneDrive 등)도 이 화면에서 바꿀 수 있습니다.</p>
+          <h4>☁️ 백업 · 연결</h4><p>데이터는 Supabase(온라인 DB)에 저장되어 여러 컴퓨터에서 동시에 쓸 수 있습니다. 만약을 대비해 직접 고른 폴더에 로컬 사본을 자동으로 저장하고(로그인할 때, 30분마다, 앱을 닫을 때), 인터넷이 끊기면 그 사본을 보기 전용으로 열 수 있습니다. 이전 버전의 데이터 가져오기와 직원 컴퓨터용 연결 파일 만들기도 이 화면에서 합니다.</p>
         </div>
         <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()">닫기</button></div>`, 'modal-lg');
         break;
@@ -181,7 +197,7 @@ async function loadDash(){destroyCharts();$('#hd').innerText='대시보드';
   </div><div id="dashC"><div class="loading">로딩 중...</div></div>`;
   setTimeout(()=>{
     setupAutocomplete('dCust',async(val)=>{
-      const cs=(await api.query("SELECT id,cust_id,name,type FROM customers WHERE name LIKE ? OR cust_id LIKE ? LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
+      const cs=(await apiQuery("SELECT id,cust_id,name,type FROM customers WHERE LOWER(name) LIKE LOWER(?) OR LOWER(cust_id) LIKE LOWER(?) LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
       return cs.map(c=>({display:`${esc(c.cust_id)} - ${esc(c.name)}`,value:c.name,id:c.id}));
     },(item)=>{$('#dCust').value=item.display;$('#dCustId').value=item.id;_f.dash.cid=item.id;_f.dash.cname=item.display;});
   },100);
@@ -194,15 +210,15 @@ window.refreshDash=async()=>{destroyCharts();showLoading('#dashC');
   const from=_f.dash.from,to=_f.dash.to,cid=_f.dash.cid;
 
   // Low stock alert (always shown)
-  const low=(await api.query("SELECT name,quantity,alert_qty,uom FROM materials WHERE quantity<=alert_qty AND alert_qty>0")).data;
+  const low=(await apiQuery("SELECT name,quantity,alert_qty,uom FROM materials WHERE quantity<=alert_qty AND alert_qty>0")).data;
   let al='';
   if(low.length>0) al=`<div class="alert-bar danger">⚠️ Low Stock: ${low.map(p=>`<strong>${esc(p.name)}</strong> (${p.quantity} ${esc(p.uom)})`).join(', ')}</div>`;
 
   if(cid){
     // === CUSTOMER VIEW ===
-    const cust=(await api.query("SELECT * FROM customers WHERE id=?",[cid])).data[0];
-    const rev=(await api.query("SELECT COUNT(*) as cnt,COALESCE(SUM(total),0) as s FROM purchase_orders WHERE "+ACT_PO+" AND customer_id=? AND order_date>=? AND order_date<=?",[cid,from,to])).data[0];
-    const top5=(await api.query("SELECT pi.product_name,SUM(pi.qty) as tq,SUM(pi.total) as ta FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.customer_id=? AND po.order_date>=? AND po.order_date<=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 5",[cid,from,to])).data;
+    const cust=(await apiQuery("SELECT * FROM customers WHERE id=?",[cid])).data[0];
+    const rev=(await apiQuery("SELECT COUNT(*) as cnt,COALESCE(SUM(total),0) as s FROM purchase_orders WHERE "+ACT_PO+" AND customer_id=? AND order_date>=? AND order_date<=?",[cid,from,to])).data[0];
+    const top5=(await apiQuery("SELECT pi.product_name,SUM(pi.qty) as tq,SUM(pi.total) as ta FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.customer_id=? AND po.order_date>=? AND po.order_date<=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 5",[cid,from,to])).data;
 
     let topHtml='';
     if(top5.length>0){
@@ -227,14 +243,14 @@ window.refreshDash=async()=>{destroyCharts();showLoading('#dashC');
   } else {
     // === OVERALL VIEW ===
     // 매출과 지출 모두 세금을 뺀 금액으로 비교합니다. (매출: total-tax_hst, 지출: amount)
-    const rev=(await api.query("SELECT COUNT(*) as cnt,COALESCE(SUM(total-tax_hst),0) as s FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=?",[from,to])).data[0];
-    const exp=(await api.query("SELECT COUNT(*) as cnt,COALESCE(SUM(amount),0) as e FROM expenses WHERE date>=? AND date<=?",[from,to])).data[0];
+    const rev=(await apiQuery("SELECT COUNT(*) as cnt,COALESCE(SUM(total-tax_hst),0) as s FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=?",[from,to])).data[0];
+    const exp=(await apiQuery("SELECT COUNT(*) as cnt,COALESCE(SUM(amount),0) as e FROM expenses WHERE date>=? AND date<=?",[from,to])).data[0];
     const np=rev.s-exp.e;
-    const top5=(await api.query("SELECT pi.product_name,SUM(pi.qty) as tq,SUM(pi.total) as ta FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.order_date>=? AND po.order_date<=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 5",[from,to])).data;
+    const top5=(await apiQuery("SELECT pi.product_name,SUM(pi.qty) as tq,SUM(pi.total) as ta FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.order_date>=? AND po.order_date<=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 5",[from,to])).data;
 
     // Monthly trend
-    const moPo=(await api.query(`SELECT strftime('%Y-%m',order_date) as m,SUM(total-tax_hst) as r FROM purchase_orders WHERE ${ACT_PO} AND order_date>=? AND order_date<=? GROUP BY m ORDER BY m`,[from,to])).data;
-    const moExp=(await api.query(`SELECT strftime('%Y-%m',date) as m,SUM(amount) as e FROM expenses WHERE date>=? AND date<=? GROUP BY m ORDER BY m`,[from,to])).data;
+    const moPo=(await apiQuery(`SELECT SUBSTR(order_date,1,7) as m,SUM(total-tax_hst) as r FROM purchase_orders WHERE ${ACT_PO} AND order_date>=? AND order_date<=? GROUP BY m ORDER BY m`,[from,to])).data;
+    const moExp=(await apiQuery(`SELECT SUBSTR(date,1,7) as m,SUM(amount) as e FROM expenses WHERE date>=? AND date<=? GROUP BY m ORDER BY m`,[from,to])).data;
     const months=new Set([...moPo.map(r=>r.m),...moExp.map(r=>r.m)]);
     const moAll=[...months].sort().map(m=>({m,r:(moPo.find(x=>x.m===m)||{}).r||0,e:(moExp.find(x=>x.m===m)||{}).e||0}));
 
@@ -266,17 +282,13 @@ window.refreshDash=async()=>{destroyCharts();showLoading('#dashC');
 // COMPANY INFO
 // ============================================================
 async function loadCompanyInfo(){destroyCharts();$('#hd').innerText='Company Info';
-  const ci=(await api.query("SELECT * FROM company_info WHERE id=1")).data[0]||{};
+  const ci=(await apiQuery("SELECT * FROM company_info WHERE id=1")).data[0]||{};
   $('#ct').innerHTML=`<div class="card" style="max-width:650px">
     <h3 style="font-size:1em;margin-bottom:16px">Company Information</h3>
     <div class="fg"><label>Company Name</label><input id="ciName" value="${esc(ci.name||'')}"></div>
     <div class="fg"><label>Address</label><input id="ciAddr" value="${esc(ci.address||'')}"></div>
     <div class="fg"><label>Contact</label><input id="ciPhone" value="${esc(ci.contact||'')}"></div>
     <div class="fg"><label>Notes</label><textarea id="ciNotes">${esc(ci.notes||'')}</textarea></div>
-    <div class="fg"><label>파일 보관 폴더</label>
-      <div class="info-box" style="font-size:.85em" id="ciDocs">DB와 같은 폴더(OneDrive) 아래에 저장됩니다.</div>
-      <div style="display:flex;gap:8px"><button class="btn" onclick="api.openDocsFolder('receipts')">📁 지출 영수증 폴더</button><button class="btn" onclick="api.openDocsFolder('issued')">📁 발행 문서 폴더</button></div>
-    </div>
     <h3 style="font-size:1em;margin:20px 0 12px">Tax Rates (%)</h3>
     <div class="info-box">💡 PO 생성 시 기본 세율로 자동 적용됩니다. 주문별로 수정 가능합니다.</div>
     <div class="fg-row">
@@ -303,14 +315,13 @@ async function loadCompanyInfo(){destroyCharts();$('#hd').innerText='Company Inf
   </div>
   <div class="card" style="max-width:650px;margin-top:20px">
     <h3 style="font-size:1em;margin-bottom:12px">📷 영수증 자동 인식 (Azure)</h3>
-    <div class="info-box" style="font-size:.85em">Azure Document Intelligence(무료 F0, 월 500장)의 <strong>엔드포인트</strong>와 <strong>키 1</strong>을 붙여 넣으세요. 키는 이 DB에 저장됩니다.</div>
+    <div class="info-box" style="font-size:.85em">Azure Document Intelligence(무료 F0, 월 500장)의 <strong>엔드포인트</strong>와 <strong>키 1</strong>을 붙여 넣으세요. 키는 Supabase에 저장되어 모든 컴퓨터에서 함께 씁니다.</div>
     <div class="fg"><label>Endpoint</label><input id="aiEp" placeholder="https://이름.cognitiveservices.azure.com/"></div>
     <div class="fg"><label>Key</label><input id="aiKey" type="password" autocomplete="off" placeholder="키 1"></div>
     <div id="aiUsage" style="font-size:.85em;color:var(--text-muted)"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="aiTestConn()">🔌 연결 테스트</button><button class="btn green" onclick="aiSaveSettings()">저장</button></div>
     <div id="aiMsg"></div>
   </div>`;
-  fillDocsInfo();
   fillAiSettings();
 }
 
@@ -333,14 +344,9 @@ window.aiTestConn=async()=>{
   aiMsg(r.ok?'<div class="info-box success" style="margin-top:8px">✅ 연결되었습니다. 저장을 누르세요.</div>':`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`);
 };
 
-async function fillDocsInfo(){
-  const el=$('#ciDocs');if(!el||!api.getDocsFolders)return;
-  const d=await api.getDocsFolders();
-  if(d.ok)el.innerHTML=`DB와 같은 폴더 아래에 저장됩니다. DB가 OneDrive에 있으면 함께 동기화됩니다.<br>지출 영수증: ${esc(d.receipts)}<br>영수증 받은편지함(휴대폰 스캔 저장 위치): ${esc(d.inbox)}<br>발행 문서(인보이스 PDF): ${esc(d.issued)}`;
-}
 
 window.saveCompanyInfo=async()=>{
-  await api.run("UPDATE company_info SET name=?,address=?,contact=?,notes=?,tax_gst=?,tax_pst=?,tax_hst=? WHERE id=1",
+  await apiRun("UPDATE company_info SET name=?,address=?,contact=?,notes=?,tax_gst=?,tax_pst=?,tax_hst=? WHERE id=1",
     [$('#ciName').value,$('#ciAddr').value,$('#ciPhone').value,$('#ciNotes').value,
      parseFloat($('#ciGST').value)||0,parseFloat($('#ciPST').value)||0,parseFloat($('#ciHST').value)||0]);
   $('#ciMsg').innerHTML='<div class="info-box success" style="margin-top:12px">✅ Saved</div>';
@@ -353,12 +359,12 @@ window.geocodeStoreAddr=async()=>{
   const key=$('#ciGmapKey').value.trim();
   if(!key){$('#ciGmapMsg').innerHTML='<div class="info-box err" style="margin-top:8px">API Key를 먼저 입력하세요</div>';return;}
   // Temporarily save key for geocoding
-  await api.run("UPDATE company_info SET gmap_api_key=? WHERE id=1",[key]);
+  await apiRun("UPDATE company_info SET gmap_api_key=? WHERE id=1",[key]);
   $('#ciGmapMsg').innerHTML='<div class="info-box" style="margin-top:8px">📍 Verifying address...</div>';
   const r=await api.gmapGeocode(addr);
   if(r.ok){
     $('#ciStoreCoords').innerHTML=`✅ ${esc(r.formatted)}<br>Lat: ${r.lat.toFixed(6)}, Lng: ${r.lng.toFixed(6)}`;
-    await api.run("UPDATE company_info SET store_address=?,store_lat=?,store_lng=? WHERE id=1",[addr,r.lat,r.lng]);
+    await apiRun("UPDATE company_info SET store_address=?,store_lat=?,store_lng=? WHERE id=1",[addr,r.lat,r.lng]);
     $('#ciGmapMsg').innerHTML='<div class="info-box success" style="margin-top:8px">✅ Address verified and saved</div>';
   } else {
     $('#ciStoreCoords').innerHTML='';
@@ -370,7 +376,7 @@ window.geocodeStoreAddr=async()=>{
 window.saveGmapSettings=async()=>{
   const key=$('#ciGmapKey').value.trim();
   const addr=$('#ciStoreAddr').value.trim();
-  await api.run("UPDATE company_info SET gmap_api_key=?,store_address=? WHERE id=1",[key,addr]);
+  await apiRun("UPDATE company_info SET gmap_api_key=?,store_address=? WHERE id=1",[key,addr]);
   $('#ciGmapMsg').innerHTML='<div class="info-box success" style="margin-top:8px">✅ Maps settings saved</div>';
   setTimeout(()=>{const m=$('#ciGmapMsg');if(m)m.innerHTML='';},2000);
 };
@@ -378,19 +384,19 @@ window.saveGmapSettings=async()=>{
 // ============================================================
 // MATERIALS (Raw Materials Management)
 // ============================================================
-async function loadMaterials(){destroyCharts();$('#hd').innerText='원자재 관리';
-  $('#ct').innerHTML=`<div class="btn-group"><button class="btn" onclick="addMaterial()">+ Add Material</button><button class="btn blue" onclick="manageMaterialDB()">📋 Material DB</button></div>
-    <div class="info-box">💡 Add raw materials and track usage. Low stock alerts appear on Dashboard.</div>
-    <div class="search-bar"><input id="matSrch" placeholder="Search material name..." oninput="renderMats(1)"></div>
+async function loadMaterials(){destroyCharts();$('#hd').innerText='재고관리';
+  $('#ct').innerHTML=`<div class="btn-group"><button class="btn" onclick="addMaterial()">+ Add Item</button><button class="btn blue" onclick="manageMaterialDB()">📋 Item List</button></div>
+    <div class="info-box">💡 재고 품목을 등록하고 입고/사용 수량을 관리합니다. 재고가 알림 수량 이하로 내려가면 대시보드에 표시됩니다.</div>
+    <div class="search-bar"><input id="matSrch" placeholder="Search item name..." oninput="renderMats(1)"></div>
     <div id="matT"><div class="loading">로딩 중...</div></div>`;renderMats(1);}
 let _matPg=1;
 window.renderMats=async(pg)=>{_matPg=pg||1;showLoading('#matT');const s=$('#matSrch')?.value||'';
-  let w='1=1',p=[];if(s){w+=" AND m.name LIKE ?";p.push('%'+s+'%');}
-  const tot=(await api.query(`SELECT COUNT(*) as c FROM materials m WHERE ${w}`,p)).data[0]?.c||0;
+  let w='1=1',p=[];if(s){w+=" AND LOWER(m.name) LIKE LOWER(?)";p.push('%'+s+'%');}
+  const tot=(await apiQuery(`SELECT COUNT(*) as c FROM materials m WHERE ${w}`,p)).data[0]?.c||0;
   const off=(_matPg-1)*PG;
-  const ms=(await api.query(`SELECT m.* FROM materials m WHERE ${w} ORDER BY m.name LIMIT ${PG} OFFSET ${off}`,p)).data;
-  $('#matT').innerHTML=`<table><tr><th>Material</th><th>Quantity</th><th>UOM</th><th>Alert Qty</th><th>Status</th><th>Actions</th></tr>
-    ${ms.length===0?'<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No materials</td></tr>':''}
+  const ms=(await apiQuery(`SELECT m.* FROM materials m WHERE ${w} ORDER BY m.name LIMIT ${PG} OFFSET ${off}`,p)).data;
+  $('#matT').innerHTML=`<table><tr><th>Item</th><th>Quantity</th><th>UOM</th><th>Alert Qty</th><th>Status</th><th>Actions</th></tr>
+    ${ms.length===0?'<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No items</td></tr>':''}
     ${ms.map(m=>`<tr>
       <td class="text-bold">${esc(m.name)}</td>
       <td>${Number(m.quantity).toFixed(2)}</td>
@@ -402,10 +408,10 @@ window.renderMats=async(pg)=>{_matPg=pg||1;showLoading('#matT');const s=$('#matS
 };
 
 window.addMaterial=async()=>{
-  const mdb=(await api.query("SELECT * FROM material_db ORDER BY name")).data;
+  const mdb=(await apiQuery("SELECT * FROM material_db ORDER BY name")).data;
   const uoms=['Bottle','Kg','Ml','Box','NMB'];
-  openM(`<h3>Add Material</h3>
-    <div class="fg"><label>Material Name *</label>
+  openM(`<h3>Add Item</h3>
+    <div class="fg"><label>Item Name *</label>
       <select id="matName"><option value="">Select...</option>${mdb.map(m=>`<option value="${esc(m.name)}">${esc(m.name)}</option>`).join('')}</select>
     </div>
     <div class="fg"><label>Quantity *</label><input type="number" id="matQty" value="0" step="0.01"></div>
@@ -415,20 +421,20 @@ window.addMaterial=async()=>{
 };
 
 window.saveMaterial=async()=>{
-  if(!validate([{id:'matName',label:'Material',type:'select'},{id:'matQty',label:'Quantity',type:'number',min:0}]))return;
+  if(!validate([{id:'matName',label:'Item',type:'select'},{id:'matQty',label:'Quantity',type:'number',min:0}]))return;
   const name=$('#matName').value,qty=parseFloat($('#matQty').value)||0,uom=$('#matUom').value,alertQty=parseFloat($('#matAlert').value)||0;
   // Check if already exists
-  const exists=(await api.query("SELECT id FROM materials WHERE name=?",[name])).data;
-  if(exists.length>0){showInlineErr('Material already exists. Use Adjust to change quantity.');return;}
-  await api.run("INSERT INTO materials (name,quantity,uom,alert_qty) VALUES (?,?,?,?)",[name,qty,uom,alertQty]);
+  const exists=(await apiQuery("SELECT id FROM materials WHERE name=?",[name])).data;
+  if(exists.length>0){showInlineErr('Item already exists. Use Adjust to change quantity.');return;}
+  await apiRun("INSERT INTO materials (name,quantity,uom,alert_qty) VALUES (?,?,?,?)",[name,qty,uom,alertQty]);
   closeM();renderMats();
 };
 
 window.editMat=async(id)=>{
-  const m=(await api.query("SELECT * FROM materials WHERE id=?",[id])).data[0];
+  const m=(await apiQuery("SELECT * FROM materials WHERE id=?",[id])).data[0];
   const uoms=['Bottle','Kg','Ml','Box','NMB'];
-  openM(`<h3>Edit Material</h3>
-    <div class="fg"><label>Material Name</label><input id="matName" value="${esc(m.name)}" disabled style="background:#eee"></div>
+  openM(`<h3>Edit Item</h3>
+    <div class="fg"><label>Item Name</label><input id="matName" value="${esc(m.name)}" disabled style="background:#eee"></div>
     <div class="fg"><label>Current Qty: <strong>${Number(m.quantity).toFixed(2)} ${esc(m.uom)}</strong></label></div>
     <div class="fg"><label>UOM</label><select id="matUom">${uoms.map(u=>`<option value="${esc(u)}" ${m.uom===u?'selected':''}>${esc(u)}</option>`).join('')}</select></div>
     <div class="fg"><label>Alert Quantity</label><input type="number" id="matAlert" value="${m.alert_qty}" step="0.01"></div>
@@ -436,12 +442,12 @@ window.editMat=async(id)=>{
 };
 
 window.updateMat=async(id)=>{
-  await api.run("UPDATE materials SET uom=?,alert_qty=? WHERE id=?",[$('#matUom').value,parseFloat($('#matAlert').value)||0,id]);
+  await apiRun("UPDATE materials SET uom=?,alert_qty=? WHERE id=?",[$('#matUom').value,parseFloat($('#matAlert').value)||0,id]);
   closeM();renderMats();
 };
 
 window.adjustMat=async(id)=>{
-  const m=(await api.query("SELECT * FROM materials WHERE id=?",[id])).data[0];
+  const m=(await apiQuery("SELECT * FROM materials WHERE id=?",[id])).data[0];
   openM(`<h3>Adjust: ${esc(m.name)}</h3>
     <div class="info-box">Current: <strong>${Number(m.quantity).toFixed(2)} ${esc(m.uom)}</strong></div>
     <div class="fg"><label>Type</label><select id="adjType"><option value="add">➕ Add (received)</option><option value="use">➖ Use (consumed)</option></select></div>
@@ -457,37 +463,37 @@ window.saveAdjMat=async(id)=>{
 };
 
 window.delMat=async(id)=>{if(!confirm('Delete this material?'))return;
-  await api.run("DELETE FROM materials WHERE id=?",[id]);renderMats();};
+  await apiRun("DELETE FROM materials WHERE id=?",[id]);renderMats();};
 
 // Material DB management
 window.manageMaterialDB=()=>{
-  openM(`<h3>📋 Material Database</h3>
-    <div class="info-box">Manage the list of material names available in the dropdown.</div>
-    <div class="fg-row"><div class="fg" style="flex:1"><input id="newMatDB" placeholder="New material name..."></div><button class="btn" onclick="addMatDB()" style="align-self:flex-end;margin-bottom:12px">Add</button></div>
+  openM(`<h3>📋 Item List</h3>
+    <div class="info-box">재고 품목 등록 화면의 선택 목록에 나오는 품목 이름을 관리합니다.</div>
+    <div class="fg-row"><div class="fg" style="flex:1"><input id="newMatDB" placeholder="New item name..."></div><button class="btn" onclick="addMatDB()" style="align-self:flex-end;margin-bottom:12px">Add</button></div>
     <div id="matDBList"><div class="loading">로딩 중...</div></div>`);
   renderMatDB();
 };
 
 window.renderMatDB=async()=>{
-  const ms=(await api.query("SELECT * FROM material_db ORDER BY name")).data;
+  const ms=(await apiQuery("SELECT * FROM material_db ORDER BY name")).data;
   const el=$('#matDBList');if(!el)return;
   el.innerHTML=ms.length===0?'<p style="color:var(--text-muted)">No items</p>':
     `<table><tr><th>Name</th><th>Action</th></tr>${ms.map(m=>`<tr><td>${esc(m.name)}</td><td><button class="act-btn del" onclick="delMatDB(${m.id})">Delete</button></td></tr>`).join('')}</table>`;
 };
 
 window.addMatDB=async()=>{const n=$('#newMatDB')?.value?.trim();if(!n)return;
-  const exists=(await api.query("SELECT id FROM material_db WHERE name=?",[n])).data;
+  const exists=(await apiQuery("SELECT id FROM material_db WHERE name=?",[n])).data;
   if(exists.length>0){showInlineErr('Already exists');return;}
-  await api.run("INSERT INTO material_db (name) VALUES (?)",[n]);$('#newMatDB').value='';renderMatDB();};
-window.delMatDB=async(id)=>{await api.run("DELETE FROM material_db WHERE id=?",[id]);renderMatDB();};
+  await apiRun("INSERT INTO material_db (name) VALUES (?)",[n]);$('#newMatDB').value='';renderMatDB();};
+window.delMatDB=async(id)=>{await apiRun("DELETE FROM material_db WHERE id=?",[id]);renderMatDB();};
 
 // ============================================================
 // CUSTOMERS (Individual C-XX / Business I-XX)
 // ============================================================
 async function loadCust(){destroyCharts();$('#hd').innerText='거래처 관리';
-  const tot=(await api.query("SELECT COUNT(*) as c FROM customers")).data[0]?.c||0;
-  const indCnt=(await api.query("SELECT COUNT(*) as c FROM customers WHERE type='individual'")).data[0]?.c||0;
-  const bizCnt=(await api.query("SELECT COUNT(*) as c FROM customers WHERE type='business'")).data[0]?.c||0;
+  const tot=(await apiQuery("SELECT COUNT(*) as c FROM customers")).data[0]?.c||0;
+  const indCnt=(await apiQuery("SELECT COUNT(*) as c FROM customers WHERE type='individual'")).data[0]?.c||0;
+  const bizCnt=(await apiQuery("SELECT COUNT(*) as c FROM customers WHERE type='business'")).data[0]?.c||0;
   $('#ct').innerHTML=`<div class="btn-group"><button class="btn" onclick="addCust('individual')">+ Individual Customer (C-)</button><button class="btn blue" onclick="addCust('business')">+ Business Customer (I-)</button></div>
     <div class="info-box">Total: <strong>${tot}</strong> (Individual: ${indCnt} / Business: ${bizCnt})</div>
     <div class="filter-bar">
@@ -500,10 +506,10 @@ window.renderCusts=async(pg)=>{_custPg=pg||1;showLoading('#cuT');
   const s=$('#custSrch')?.value||'',ty=$('#custTypeF')?.value||'';
   let w='1=1',p=[];
   if(ty){w+=" AND c.type=?";p.push(ty);}
-  if(s){w+=" AND (c.name LIKE ? OR c.cust_id LIKE ?)";p.push('%'+s+'%','%'+s+'%');}
-  const tot=(await api.query(`SELECT COUNT(*) as c FROM customers c WHERE ${w}`,p)).data[0]?.c||0;
+  if(s){w+=" AND (LOWER(c.name) LIKE LOWER(?) OR LOWER(c.cust_id) LIKE LOWER(?))";p.push('%'+s+'%','%'+s+'%');}
+  const tot=(await apiQuery(`SELECT COUNT(*) as c FROM customers c WHERE ${w}`,p)).data[0]?.c||0;
   const off=(_custPg-1)*PG;
-  const cs=(await api.query(`SELECT c.* FROM customers c WHERE ${w} ORDER BY c.cust_id LIMIT ${PG} OFFSET ${off}`,p)).data;
+  const cs=(await apiQuery(`SELECT c.* FROM customers c WHERE ${w} ORDER BY c.cust_id LIMIT ${PG} OFFSET ${off}`,p)).data;
   $('#cuT').innerHTML=`<table><tr><th>ID</th><th>Type</th><th>Name</th><th>Phone</th><th>Address</th><th>Discount</th><th>Actions</th></tr>
     ${cs.length===0?'<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No customers</td></tr>':''}
     ${cs.map(c=>`<tr>
@@ -542,7 +548,7 @@ window.saveCust=async()=>{
 };
 
 window.editCust=async(id)=>{
-  const c=(await api.query("SELECT * FROM customers WHERE id=?",[id])).data[0];
+  const c=(await apiQuery("SELECT * FROM customers WHERE id=?",[id])).data[0];
   openM(`<h3>Edit Customer</h3>
     <div class="info-box">ID: <strong>${esc(c.cust_id)}</strong> | Type: ${c.type==='individual'?'Individual':'Business'}</div>
     <div class="fg"><label>Name *</label><input id="cuN" value="${esc(c.name)}"></div>
@@ -557,10 +563,10 @@ window.updateCust=async(id)=>{
   if(!validate([{id:'cuN',label:'Name',type:'required'}]))return;
   const type=$('#cuType')?.value||'individual';
   const dr=type==='business'?(parseFloat($('#cuDR')?.value)||0):0;
-  await api.run("UPDATE customers SET name=?,phone=?,address=?,discount_rate=? WHERE id=?",[$('#cuN').value.trim(),$('#cuP').value,$('#cuA').value,dr,id]);
+  await apiRun("UPDATE customers SET name=?,phone=?,address=?,discount_rate=? WHERE id=?",[$('#cuN').value.trim(),$('#cuP').value,$('#cuA').value,dr,id]);
   closeM();loadCust();
 };
-window.delCust=async(id)=>{if(!confirm('Delete?'))return;await api.run("DELETE FROM customers WHERE id=?",[id]);loadCust();};
+window.delCust=async(id)=>{if(!confirm('Delete?'))return;await apiRun("DELETE FROM customers WHERE id=?",[id]);loadCust();};
 
 // ============================================================
 // CATALOG (Product Registration - simple: name, price, note)
@@ -572,10 +578,10 @@ async function loadCatalog(){destroyCharts();$('#hd').innerText='제품 등록';
     <div id="catT"><div class="loading">로딩 중...</div></div>`;renderCatalog(1);}
 let _catPg=1;
 window.renderCatalog=async(pg)=>{_catPg=pg||1;showLoading('#catT');const s=$('#catSrch')?.value||'';
-  let w='1=1',p=[];if(s){w+=" AND name LIKE ?";p.push('%'+s+'%');}
-  const tot=(await api.query(`SELECT COUNT(*) as c FROM catalog WHERE ${w}`,p)).data[0]?.c||0;
+  let w='1=1',p=[];if(s){w+=" AND LOWER(name) LIKE LOWER(?)";p.push('%'+s+'%');}
+  const tot=(await apiQuery(`SELECT COUNT(*) as c FROM catalog WHERE ${w}`,p)).data[0]?.c||0;
   const off=(_catPg-1)*PG;
-  const cs=(await api.query(`SELECT * FROM catalog WHERE ${w} ORDER BY name LIMIT ${PG} OFFSET ${off}`,p)).data;
+  const cs=(await apiQuery(`SELECT * FROM catalog WHERE ${w} ORDER BY name LIMIT ${PG} OFFSET ${off}`,p)).data;
   $('#catT').innerHTML=`<table><tr><th>Product Name</th><th>Price</th><th>Note</th><th>Actions</th></tr>
     ${cs.length===0?'<tr><td colspan="4" style="text-align:center;color:var(--text-muted)">No products</td></tr>':''}
     ${cs.map(c=>`<tr>
@@ -594,12 +600,12 @@ window.addCatalog=()=>openM(`<h3>Add Product</h3>
 
 window.saveCatalog=async()=>{
   if(!validate([{id:'catN',label:'Product Name',type:'required'},{id:'catP',label:'Price',type:'number',min:0}]))return;
-  await api.run("INSERT INTO catalog (name,price,note) VALUES (?,?,?)",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value]);
+  await apiRun("INSERT INTO catalog (name,price,note) VALUES (?,?,?)",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value]);
   closeM();renderCatalog();
 };
 
 window.editCatalog=async(id)=>{
-  const c=(await api.query("SELECT * FROM catalog WHERE id=?",[id])).data[0];
+  const c=(await apiQuery("SELECT * FROM catalog WHERE id=?",[id])).data[0];
   openM(`<h3>Edit Product</h3>
     <div class="fg"><label>Product Name *</label><input id="catN" value="${esc(c.name)}"></div>
     <div class="fg"><label>Price ($) *</label><input type="number" id="catP" value="${c.price}" step="0.01" placeholder="$ 0.00"></div>
@@ -609,14 +615,14 @@ window.editCatalog=async(id)=>{
 
 window.updateCatalog=async(id)=>{
   if(!validate([{id:'catN',label:'Product Name',type:'required'},{id:'catP',label:'Price',type:'number',min:0}]))return;
-  await api.run("UPDATE catalog SET name=?,price=?,note=? WHERE id=?",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value,id]);
+  await apiRun("UPDATE catalog SET name=?,price=?,note=? WHERE id=?",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value,id]);
   closeM();renderCatalog();
 };
-window.delCatalog=async(id)=>{if(!confirm('Delete?'))return;await api.run("DELETE FROM catalog WHERE id=?",[id]);renderCatalog();};
+window.delCatalog=async(id)=>{if(!confirm('Delete?'))return;await apiRun("DELETE FROM catalog WHERE id=?",[id]);renderCatalog();};
 
 let _poPg=1;let _poSort='date_desc';let _poUndeliv=false;
 async function loadPO(){destroyCharts();$('#hd').innerText='PO Create';
-  const gmapOn=(await api.query("SELECT gmap_api_key,store_lat FROM company_info WHERE id=1")).data[0];
+  const gmapOn=(await apiQuery("SELECT gmap_api_key,store_lat FROM company_info WHERE id=1")).data[0];
   const showGmap=gmapOn&&gmapOn.gmap_api_key&&gmapOn.store_lat;
   $('#ct').innerHTML=`<div class="btn-group"><button class="btn green" onclick="createPO()">+ New PO</button>${showGmap?`<button class="btn blue" onclick="openDeliveryOptimizer()">🚚 배달 최적화</button>`:''}</div>
     <div class="filter-bar">
@@ -636,7 +642,7 @@ async function loadPO(){destroyCharts();$('#hd').innerText='PO Create';
   // Setup autocomplete for search
   setTimeout(()=>{
     setupAutocomplete('poSrch',async(val)=>{
-      const cs=(await api.query("SELECT cust_id,name FROM customers WHERE name LIKE ? OR cust_id LIKE ? LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
+      const cs=(await apiQuery("SELECT cust_id,name FROM customers WHERE LOWER(name) LIKE LOWER(?) OR LOWER(cust_id) LIKE LOWER(?) LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
       return cs.map(c=>({display:`${esc(c.cust_id)} - ${esc(c.name)}`,value:c.name,cust_id:c.cust_id}));
     },(item)=>{$('#poSrch').value=item.value;});
   },100);
@@ -647,22 +653,22 @@ window.refreshPO=async(pg)=>{_poPg=pg||1;showLoading('#poT');
   _f.po.from=$('#poFrom').value;_f.po.to=$('#poTo').value;_f.po.sr=$('#poSrch').value;
   const from=_f.po.from,to=_f.po.to,sr=_f.po.sr;
   let w="po.order_date>=? AND po.order_date<=?",p=[from,to];
-  if(sr){w+=" AND (c.name LIKE ? OR c.cust_id LIKE ?)";p.push('%'+sr+'%','%'+sr+'%');}
+  if(sr){w+=" AND (LOWER(c.name) LIKE LOWER(?) OR LOWER(c.cust_id) LIKE LOWER(?))";p.push('%'+sr+'%','%'+sr+'%');}
   if(_poUndeliv){w+=" AND po.delivered=0";}
   const sortMap={date_desc:'po.order_date DESC,po.id DESC',date_asc:'po.order_date ASC,po.id ASC',del_asc:"CASE WHEN po.delivery_date='' OR po.delivery_date IS NULL THEN 1 ELSE 0 END,po.delivery_date ASC,po.id ASC",del_desc:"CASE WHEN po.delivery_date='' OR po.delivery_date IS NULL THEN 1 ELSE 0 END,po.delivery_date DESC,po.id DESC"};
   const orderBy=sortMap[_poSort]||sortMap.date_desc;
-  const tot=(await api.query(`SELECT COUNT(*) as cnt FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w}`,p)).data[0]?.cnt||0;
+  const tot=(await apiQuery(`SELECT COUNT(*) as cnt FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w}`,p)).data[0]?.cnt||0;
   const off=(_poPg-1)*PG;
-  const pos=(await api.query(`SELECT po.*,c.name as cn,c.cust_id as ccid,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} ORDER BY ${orderBy} LIMIT ${PG} OFFSET ${off}`,p)).data;
+  const pos=(await apiQuery(`SELECT po.*,c.name as cn,c.cust_id as ccid,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} ORDER BY ${orderBy} LIMIT ${PG} OFFSET ${off}`,p)).data;
 
   // Summary
-  const sm=(await api.query(`SELECT COALESCE(SUM(po.total),0) as t FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} AND ${ACT_PO_A}`,p)).data[0];
+  const sm=(await apiQuery(`SELECT COALESCE(SUM(po.total),0) as t FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} AND ${ACT_PO_A}`,p)).data[0];
 
   // Batch load items for all POs in one query (fixes N+1)
   const poIds=pos.map(po=>po.id);
   let itemsByPo={};
   if(poIds.length>0){
-    const allItems=(await api.query(`SELECT pi.po_id,pi.product_name,pi.qty,cat.name as pname FROM po_items pi LEFT JOIN catalog cat ON pi.catalog_id=cat.id WHERE pi.po_id IN (${poIds.join(',')})`,[])).data;
+    const allItems=(await apiQuery(`SELECT pi.po_id,pi.product_name,pi.qty,cat.name as pname FROM po_items pi LEFT JOIN catalog cat ON pi.catalog_id=cat.id WHERE pi.po_id IN (${poIds.join(',')})`,[])).data;
     for(const it of allItems){if(!itemsByPo[it.po_id])itemsByPo[it.po_id]=[];itemsByPo[it.po_id].push(it);}
   }
 
@@ -700,9 +706,9 @@ window.refreshPO=async(pg)=>{_poPg=pg||1;showLoading('#poT');
 
 // PO detail view
 window.viewPO=async(id)=>{
-  const po=(await api.query("SELECT po.*,c.name as cn,c.cust_id as ccid,c.phone as cph,c.address as caddr,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
+  const po=(await apiQuery("SELECT po.*,c.name as cn,c.cust_id as ccid,c.phone as cph,c.address as caddr,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
   if(!po)return;
-  const items=(await api.query("SELECT pi.*,cat.name as pname FROM po_items pi LEFT JOIN catalog cat ON pi.catalog_id=cat.id WHERE pi.po_id=?",[id])).data;
+  const items=(await apiQuery("SELECT pi.*,cat.name as pname FROM po_items pi LEFT JOIN catalog cat ON pi.catalog_id=cat.id WHERE pi.po_id=?",[id])).data;
   const stBadge=po.payment_status==='Paid'?'badge-green':po.payment_status==='Partial'?'badge-orange':po.payment_status==='Cancelled'?'badge-dark':'badge-red';
   const disType=po.discount_type||'$';
   const discAmt=disType==='%'?(po.subtotal*po.discount/100):po.discount;
@@ -737,9 +743,9 @@ window.viewPO=async(id)=>{
 // PO Create/Edit
 let _poItems=[];let _poProds=[];
 window.createPO=async()=>{
-  _poProds=(await api.query("SELECT * FROM catalog ORDER BY name")).data;
+  _poProds=(await apiQuery("SELECT * FROM catalog ORDER BY name")).data;
   _poItems=[{catId:'',name:'',qty:1,price:0}];
-  const ci=(await api.query("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{};
+  const ci=(await apiQuery("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{};
   openM(`<h3>New Purchase Order</h3>
     <div class="fg"><label>Customer *</label>
       <div style="position:relative"><input id="poCust" placeholder="Search customer..." autocomplete="off"><input type="hidden" id="poCustId">
@@ -766,7 +772,7 @@ window.createPO=async()=>{
 
   setTimeout(()=>{
     setupAutocomplete('poCust',async(val)=>{
-      const cs=(await api.query("SELECT id,cust_id,name,type,discount_rate FROM customers WHERE name LIKE ? OR cust_id LIKE ? LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
+      const cs=(await apiQuery("SELECT id,cust_id,name,type,discount_rate FROM customers WHERE LOWER(name) LIKE LOWER(?) OR LOWER(cust_id) LIKE LOWER(?) LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
       return cs.map(c=>({display:`${esc(c.cust_id)} - ${esc(c.name)}`,value:c.name,id:c.id,type:c.type,discount_rate:c.discount_rate}));
     },(item)=>{
       $('#poCust').value=item.display;$('#poCustId').value=item.id;
@@ -780,9 +786,9 @@ window.createPO=async()=>{
 async function showCustPOSummary(item){
   const infoEl=$('#poCustInfo');if(!infoEl)return;
   // Fetch summary
-  const totals=(await api.query("SELECT COUNT(*) as cnt,COALESCE(SUM(total),0) as rev FROM purchase_orders WHERE "+ACT_PO+" AND customer_id=?",[item.id])).data[0];
-  const topItems=(await api.query("SELECT pi.product_name,SUM(pi.qty) as tq,SUM(pi.total) as ta FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.customer_id=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 3",[item.id])).data;
-  const lastPO=(await api.query("SELECT order_date FROM purchase_orders WHERE customer_id=? ORDER BY order_date DESC LIMIT 1",[item.id])).data[0];
+  const totals=(await apiQuery("SELECT COUNT(*) as cnt,COALESCE(SUM(total),0) as rev FROM purchase_orders WHERE "+ACT_PO+" AND customer_id=?",[item.id])).data[0];
+  const topItems=(await apiQuery("SELECT pi.product_name,SUM(pi.qty) as tq,SUM(pi.total) as ta FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.customer_id=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 3",[item.id])).data;
+  const lastPO=(await apiQuery("SELECT order_date FROM purchase_orders WHERE customer_id=? ORDER BY order_date DESC LIMIT 1",[item.id])).data[0];
 
   let html=`<div class="info-box" style="margin-bottom:8px">`;
   html+=`${item.type==='business'?'🏢 Business':'👤 Individual'}`;
@@ -864,10 +870,10 @@ async function submitPO(id){
 window.savePO=()=>submitPO(null);
 
 window.editPO=async(id)=>{
-  const po=(await api.query("SELECT po.*,c.name as cn,c.cust_id as ccid,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
+  const po=(await apiQuery("SELECT po.*,c.name as cn,c.cust_id as ccid,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
   if(!po)return;
-  _poProds=(await api.query("SELECT * FROM catalog ORDER BY name")).data;
-  const items=(await api.query("SELECT * FROM po_items WHERE po_id=?",[id])).data;
+  _poProds=(await apiQuery("SELECT * FROM catalog ORDER BY name")).data;
+  const items=(await apiQuery("SELECT * FROM po_items WHERE po_id=?",[id])).data;
   _poItems=items.map(it=>({catId:String(it.catalog_id||''),name:it.product_name,qty:it.qty,price:it.price}));
   if(!_poItems.length)_poItems=[{catId:'',name:'',qty:1,price:0}];
   const dt=po.discount_type||'$';
@@ -898,13 +904,13 @@ window.editPO=async(id)=>{
 
   setTimeout(()=>{
     setupAutocomplete('poCust',async(val)=>{
-      const cs=(await api.query("SELECT id,cust_id,name,type,discount_rate FROM customers WHERE name LIKE ? OR cust_id LIKE ? LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
+      const cs=(await apiQuery("SELECT id,cust_id,name,type,discount_rate FROM customers WHERE LOWER(name) LIKE LOWER(?) OR LOWER(cust_id) LIKE LOWER(?) LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
       return cs.map(c=>({display:`${esc(c.cust_id)} - ${esc(c.name)}`,value:c.name,id:c.id,type:c.type,discount_rate:c.discount_rate}));
     },(item)=>{$('#poCust').value=item.display;$('#poCustId').value=item.id;showCustPOSummary(item);});
   },100);
   // Show current customer summary on edit load
   if(po.customer_id){
-    const cData=(await api.query("SELECT id,cust_id,name,type,discount_rate FROM customers WHERE id=?",[po.customer_id])).data[0];
+    const cData=(await apiQuery("SELECT id,cust_id,name,type,discount_rate FROM customers WHERE id=?",[po.customer_id])).data[0];
     if(cData) showCustPOSummary({display:`${esc(cData.cust_id)} - ${esc(cData.name)}`,id:cData.id,type:cData.type,discount_rate:cData.discount_rate});
   }
   renderPOItems();
@@ -917,16 +923,16 @@ window.delPO=async(id)=>{if(!confirm('Delete this PO?'))return;
 
 // Payment status management — click badge to record payment
 window.toggleDelivered=async(id,cur)=>{
-  await api.run("UPDATE purchase_orders SET delivered=? WHERE id=?",[cur?0:1,id]);
+  await apiRun("UPDATE purchase_orders SET delivered=? WHERE id=?",[cur?0:1,id]);
   refreshPO(_poPg);
 };
 
 window.togglePayStatus=async(id)=>{
-  const po=(await api.query("SELECT total,paid_amount,payment_status FROM purchase_orders WHERE id=?",[id])).data[0];
+  const po=(await apiQuery("SELECT total,paid_amount,payment_status FROM purchase_orders WHERE id=?",[id])).data[0];
   if(!po)return;
   const cur=po.payment_status||'Unpaid';
   const paid=po.paid_amount||0;const remaining=po.total-paid;
-  const logs=(await api.query("SELECT * FROM payment_log WHERE po_id=? ORDER BY date DESC,id DESC",[id])).data;
+  const logs=(await apiQuery("SELECT * FROM payment_log WHERE po_id=? ORDER BY date DESC,id DESC",[id])).data;
   let logHtml='';
   if(logs.length>0){
     logHtml=`<h4 style="margin:16px 0 8px;color:var(--text-muted)">Payment History</h4>
@@ -972,10 +978,10 @@ window.delPayLog=async(poId,logId)=>{
 
 // Generate Invoice PDF (business customers only)
 window.genInvoice=async(id)=>{
-  const po=(await api.query("SELECT po.*,c.name as cn,c.cust_id as ccid,c.phone as cph,c.address as caddr,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
+  const po=(await apiQuery("SELECT po.*,c.name as cn,c.cust_id as ccid,c.phone as cph,c.address as caddr,c.type as ctype FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
   if(!po)return;
-  const items=(await api.query("SELECT pi.* FROM po_items pi WHERE pi.po_id=?",[id])).data;
-  const ci=(await api.query("SELECT * FROM company_info WHERE id=1")).data[0]||{};
+  const items=(await apiQuery("SELECT pi.* FROM po_items pi WHERE pi.po_id=?",[id])).data;
+  const ci=(await apiQuery("SELECT * FROM company_info WHERE id=1")).data[0]||{};
 
   const disType=po.discount_type||'$';
   const discAmt=disType==='%'?(po.subtotal*po.discount/100):po.discount;
@@ -1030,7 +1036,7 @@ window.genInvoice=async(id)=>{
 
   const result=await api.generateInvoice(html);
   if(result.ok){
-    await api.run("UPDATE purchase_orders SET invoice_date=? WHERE id=?",[today(),id]);
+    await apiRun("UPDATE purchase_orders SET invoice_date=? WHERE id=?",[today(),id]);
     refreshPO(_poPg);
   }
 };
@@ -1053,10 +1059,9 @@ async function loadExpense(){destroyCharts();$('#hd').innerText='Expense';
 // 영수증 자동 입력 (Azure) — 사진 → 확인 → Expense 저장
 // ============================================================
 async function refreshAiBadge(){
-  const b=$('#aiBadge');if(!b||!api.aiInboxCount)return;
-  const r=await api.aiInboxCount();if(!r.ok)return;
-  const parts=[];if(r.pending)parts.push(`확인 대기 ${r.pending}`);if(r.inbox)parts.push(`새 사진 ${r.inbox}`);
-  b.innerHTML=parts.length?`<span class="badge badge-orange" style="margin-left:6px">${esc(parts.join(' · '))}</span>`:'';
+  const b=$('#aiBadge');if(!b||!api.aiPendingCount)return;
+  const r=await api.aiPendingCount();if(!r.ok)return;
+  b.innerHTML=r.pending?`<span class="badge badge-orange" style="margin-left:6px">확인 대기 ${r.pending}</span>`:'';
 }
 if(window.api?.onAiProgress){
   window.api.onAiProgress(p=>{const el=$('#aiProg');if(!el)return;
@@ -1066,19 +1071,20 @@ window.openAiReceipts=async()=>{
   const st=await api.aiSettingsGet();
   const ready=st.ok&&st.endpoint&&st.hasKey;
   openM(`<h3>📷 영수증 자동 입력</h3>
-    ${ready?`<div class="info-box" style="font-size:.85em">사진을 고르거나, 휴대폰 OneDrive 앱으로 <strong>영수증_받은편지함</strong> 폴더에 스캔한 뒤 "받은편지함 확인"을 누르세요. 인식 결과를 확인하고 저장하면 Expense가 만들어지고 영수증이 연결됩니다. 이번 달 사용 ${st.usage.count} / ${st.usage.limit}장</div>
-    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn" onclick="aiImport('files')">📁 사진 선택</button><button class="btn" onclick="aiImport('inbox')">📥 받은편지함 확인</button><button class="btn gray" onclick="api.openDocsFolder('inbox')">받은편지함 열기</button></div>`
+    ${ready?`<div class="info-box" style="font-size:.85em"><strong>📁 컴퓨터에서 사진 선택</strong>: 영수증 사진을 고릅니다. Ctrl이나 Shift를 누른 채 클릭하면 여러 장을 한 번에 고를 수 있고, 한 장씩 차례로 인식합니다.<br>
+      사진은 Supabase에 올라가므로, 확인 대기 목록은 다른 컴퓨터에서도 이어서 확인할 수 있습니다.<br>
+      인식 결과를 확인하고 저장하면 Expense가 만들어지고 영수증이 연결됩니다. 이번 달 사용 ${st.usage.count} / ${st.usage.limit}장</div>
+    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn" onclick="aiImport()">📁 컴퓨터에서 사진 선택 (여러 장 가능)</button></div>`
     :`<div class="info-box warn">Company Info 화면에서 Azure 엔드포인트와 키를 먼저 저장하세요.</div>`}
     <div id="aiProg"></div><div id="aiRes"></div>
     <div id="aiDrafts"><div class="loading">로딩 중...</div></div>
     <div style="text-align:right;margin-top:12px"><button class="btn gray" onclick="closeM();refreshExp(1);refreshAiBadge()">닫기</button></div>`,'modal-lg');
   renderAiDrafts();
 };
-window.aiImport=async(kind)=>{
+window.aiImport=async()=>{
   $('#aiRes').innerHTML='';
-  const r=kind==='inbox'?await api.aiImportInbox():await api.aiImportFiles();
+  const r=await api.aiImportFiles();
   if(!r.ok){if(r.error!=='Cancelled')$('#aiRes').innerHTML=`<div class="info-box err">❌ ${esc(r.error)}</div>`;return;}
-  if(r.empty){$('#aiRes').innerHTML='<div class="info-box warn">받은편지함에 새 사진이 없습니다.</div>';return;}
   const parts=[`${r.processed}장 처리`];if(r.duplicates)parts.push(`중복 ${r.duplicates}장 건너뜀`);if(r.errors)parts.push(`인식 실패 ${r.errors}장`);
   $('#aiRes').innerHTML=`<div class="info-box ${r.errors?'warn':'success'}">${esc(parts.join(' · '))}</div>`;
   renderAiDrafts();refreshAiBadge();
@@ -1088,8 +1094,9 @@ async function renderAiDrafts(){
   const r=await api.aiDraftsList();
   if(!r.ok){el.innerHTML=`<div class="info-box err">${esc(r.error)}</div>`;return;}
   if(!r.drafts.length){el.innerHTML='<p style="color:var(--text-muted);text-align:center;padding:16px">확인 대기 중인 영수증이 없습니다.</p>';return;}
+  const head=`<div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0 8px"><strong>확인 대기 ${r.drafts.length}건</strong><button class="btn gray" onclick="aiCancelAll()" title="확인 대기 중인 영수증을 모두 가져오기 전으로 되돌립니다">전체 가져오기 취소</button></div>`;
   for(const d of r.drafts){let it=[];try{it=JSON.parse(d.items_json||'[]')||[];}catch(e){}_aiItems[d.id]=it;}
-  el.innerHTML=r.drafts.map(d=>`<div class="card ai-card" style="margin-bottom:10px;display:flex;gap:12px;align-items:flex-start" id="aiCard${d.id}">
+  el.innerHTML=head+r.drafts.map(d=>`<div class="card ai-card" style="margin-bottom:10px;display:flex;gap:12px;align-items:flex-start" id="aiCard${d.id}">
     <div style="width:120px;flex-shrink:0;text-align:center">${d.thumb?`<img src="${esc(d.thumb)}" style="max-width:120px;max-height:160px;border-radius:6px;cursor:pointer" onclick="api.aiDraftOpen(${d.id})">`:`<button class="btn gray" onclick="api.aiDraftOpen(${d.id})">원본 보기</button>`}
       <div style="font-size:.75em;color:var(--text-muted);word-break:break-all;margin-top:4px">${esc(d.source_name)}</div></div>
     <div style="flex:1;min-width:0">
@@ -1108,7 +1115,7 @@ async function renderAiDrafts(){
       <div class="fg"><label>Note</label><input id="aiNo${d.id}" value="${esc(d.merchant?'가맹점: '+d.merchant:'')}"></div>
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center">
         <span style="font-size:.85em;color:var(--text-muted)">영수증 합계: <strong>${fC(d.total)}</strong></span>
-        <span><button class="btn gray" onclick="aiDiscard(${d.id})">제외</button> <button class="btn green" onclick="aiSave(${d.id})">저장</button></span>
+        <span><button class="btn gray" onclick="aiCancel(${d.id})" title="올린 사진과 인식 결과를 지웁니다. 나중에 같은 사진을 다시 가져올 수 있습니다">가져오기 취소</button> <button class="btn green" onclick="aiSave(${d.id})">저장</button></span>
       </div>
     </div></div>`).join('');
   r.drafts.forEach(d=>aiItemsRender(d.id));
@@ -1172,22 +1179,29 @@ window.aiSave=async(id)=>{
   if(!document.querySelector('.ai-card'))renderAiDrafts();
   refreshAiBadge();
 };
-window.aiDiscard=async(id)=>{
-  if(!confirm('이 영수증을 제외할까요? 사진은 받은편지함의 "제외됨" 폴더로 옮겨집니다.'))return;
-  await api.aiDraftDiscard(id);const c=$('#aiCard'+id);if(c)c.remove();
-  if(!document.querySelector('.ai-card'))renderAiDrafts();
-  refreshAiBadge();
+window.aiCancel=async(id)=>{
+  if(!confirm('이 영수증 가져오기를 취소할까요?\n올린 사진과 인식 결과를 지웁니다. (컴퓨터에 있는 원본 사진은 그대로 남습니다)'))return;
+  const r=await api.aiDraftCancel(id);
+  if(!r.ok){showInlineErr(esc(r.error||'취소하지 못했습니다'));return;}
+  renderAiDrafts();refreshAiBadge();
+};
+window.aiCancelAll=async()=>{
+  if(!confirm('확인 대기 중인 영수증을 모두 가져오기 전으로 되돌릴까요?'))return;
+  const r=await api.aiDraftsCancelAll();
+  if(!r.ok){showInlineErr(esc(r.error||'취소하지 못했습니다'));return;}
+  $('#aiRes').innerHTML=r.failed.length?`<div class="info-box warn">${r.cancelled}건 취소, ${r.failed.length}건은 취소하지 못했습니다: ${esc(r.failed.join(', '))}. 잠시 뒤 다시 시도하세요.</div>`:`<div class="info-box success">${r.cancelled}건의 가져오기를 취소했습니다.</div>`;
+  renderAiDrafts();refreshAiBadge();
 };
 
 window.refreshExp=async(pg)=>{_expPg=pg||1;showLoading('#expT');
   _f.exp.from=$('#expFrom').value;_f.exp.to=$('#expTo').value;_f.exp.sr=$('#expSrch').value;
   const from=_f.exp.from,to=_f.exp.to,sr=_f.exp.sr;
   let w="e.date>=? AND e.date<=?",p=[from,to];
-  if(sr){w+=" AND e.name LIKE ?";p.push('%'+sr+'%');}
-  const tot=(await api.query(`SELECT COUNT(*) as c FROM expenses e WHERE ${w}`,p)).data[0]?.c||0;
-  const sm=(await api.query(`SELECT COALESCE(SUM(e.amount),0) as t FROM expenses e WHERE ${w}`,p)).data[0];
+  if(sr){w+=" AND LOWER(e.name) LIKE LOWER(?)";p.push('%'+sr+'%');}
+  const tot=(await apiQuery(`SELECT COUNT(*) as c FROM expenses e WHERE ${w}`,p)).data[0]?.c||0;
+  const sm=(await apiQuery(`SELECT COALESCE(SUM(e.amount),0) as t FROM expenses e WHERE ${w}`,p)).data[0];
   const off=(_expPg-1)*PG;
-  const exps=(await api.query(`SELECT e.*,(SELECT COUNT(*) FROM expense_items i WHERE i.expense_id=e.id) AS item_cnt FROM expenses e WHERE ${w} ORDER BY e.date DESC,e.id DESC LIMIT ${PG} OFFSET ${off}`,p)).data;
+  const exps=(await apiQuery(`SELECT e.*,(SELECT COUNT(*) FROM expense_items i WHERE i.expense_id=e.id) AS item_cnt FROM expenses e WHERE ${w} ORDER BY e.date DESC,e.id DESC LIMIT ${PG} OFFSET ${off}`,p)).data;
 
   $('#expT').innerHTML=`<div class="summary-row"><div class="summary-item"><div class="label">Total Expenses (before tax)</div><div class="value text-red">${fC(sm.t)}</div></div><div class="summary-item"><div class="label">Records</div><div class="value">${fN(tot)}</div></div></div>
     <table><tr><th>Date</th><th>Expense Name</th><th>Amount</th><th>HST</th><th>Total</th><th>Note</th><th>Receipt</th><th>Actions</th></tr>
@@ -1205,7 +1219,7 @@ window.refreshExp=async(pg)=>{_expPg=pg||1;showLoading('#expT');
 };
 
 window.viewExpItems=async(id)=>{
-  const e=(await api.query("SELECT * FROM expenses WHERE id=?",[id])).data[0];if(!e)return;
+  const e=(await apiQuery("SELECT * FROM expenses WHERE id=?",[id])).data[0];if(!e)return;
   const r=await api.getExpenseItems(id);const items=r.ok?r.items:[];
   const sum=items.reduce((s,i)=>s+i.amount,0),hst=items.reduce((s,i)=>s+i.hst,0);
   openM(`<h3>📋 영수증 품목 — ${esc(e.name)} (${esc(e.date)})</h3>
@@ -1220,7 +1234,7 @@ window.openReceipt=async(rel)=>{const r=await api.openReceipt(rel);if(!r.ok)aler
 
 window.addExpense=async()=>{
   _expReceipts=[];_expHstFixed=null;
-  const ci=(await api.query("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{};
+  const ci=(await apiQuery("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{};
   openM(`<h3>Add Expense</h3>
     <div class="fg"><label>Expense Name *</label><input id="expN"></div>
     <div class="fg"><label>Amount ($) * (before tax)</label><input type="number" id="expA" value="0" step="0.01"></div>
@@ -1275,15 +1289,15 @@ window.saveExpense=async()=>{
   const pstR=parseFloat($('#expPST')?.value)||0;
   const hstR=parseFloat($('#expHST')?.value)||0;
   const hstAmt=amt*hstR/100;
-  await api.run("INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+  await apiRun("INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
     [$('#expN').value.trim(),amt,$('#expD').value,$('#expNote').value,$('#expReceiptPath').value||'',0,0,hstAmt,gstR,pstR,hstR]);
   closeM();refreshExp(1);
 };
 
 window.editExpense=async(id)=>{
-  const e=(await api.query("SELECT * FROM expenses WHERE id=?",[id])).data[0];
+  const e=(await apiQuery("SELECT * FROM expenses WHERE id=?",[id])).data[0];
   _expHstFixed=e.tax_hst||0;
-  const itemCnt=(await api.query("SELECT COUNT(*) c FROM expense_items WHERE expense_id=?",[id])).data[0]?.c||0;
+  const itemCnt=(await apiQuery("SELECT COUNT(*) c FROM expense_items WHERE expense_id=?",[id])).data[0]?.c||0;
   _expReceipts=e.receipt_path?e.receipt_path.split('|').filter(p=>p).map(p=>({path:p,filename:p.split(/[\\/]/).pop()})):[];
   const displayNames=_expReceipts.map(f=>f.filename).join(', ');
   openM(`<h3>Edit Expense</h3>
@@ -1317,18 +1331,18 @@ window.updateExpense=async(id)=>{
   const hstR=parseFloat($('#expHST')?.value)||0;
   const hstAmt=_expHstFixed!=null?_expHstFixed:Math.round(amt*hstR)/100;
   _expHstFixed=null;
-  await api.run("UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=? WHERE id=?",
+  await apiRun("UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=? WHERE id=?",
     [$('#expN').value.trim(),amt,$('#expD').value,$('#expNote').value,$('#expReceiptPath').value||'',0,0,hstAmt,gstR,pstR,hstR,id]);
   closeM();refreshExp(1);
 };
 
-window.delExpense=async(id)=>{if(!confirm('Delete?'))return;await api.run("DELETE FROM expenses WHERE id=?",[id]);refreshExp(1);};
+window.delExpense=async(id)=>{if(!confirm('Delete?'))return;await apiRun("DELETE FROM expenses WHERE id=?",[id]);refreshExp(1);};
 
 // ============================================================
 // CUSTOMER REPORT (fully reactive)
 // ============================================================
 async function loadCustReport(){destroyCharts();$('#hd').innerText='거래처 리포트';
-  const cs=(await api.query("SELECT id,cust_id,name FROM customers ORDER BY name")).data;
+  const cs=(await apiQuery("SELECT id,cust_id,name FROM customers ORDER BY name")).data;
   $('#ct').innerHTML=`<div class="filter-bar">
     <div class="fg"><label>Customer</label><select id="crC" onchange="refreshCR()"><option value="">All</option>${cs.map(c=>`<option value="${c.id}" ${_f.cr.cid==c.id?'selected':''}>${esc(c.cust_id)} - ${esc(c.name)}</option>`).join('')}</select></div>
     <div class="fg"><label>From</label><input type="date" id="crF" value="${_f.cr.from}" onchange="refreshCR()"></div>
@@ -1347,22 +1361,22 @@ window.refreshCR=async()=>{destroyCharts();showLoading('#crBody');
   if(cid){
     const cn=$('#crC').options[$('#crC').selectedIndex].text;
     chartLabel=cn+' - Products';
-    chartData=(await api.query(`SELECT pi.product_name as name,COALESCE(SUM(pi.total),0) as s FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE ${df} GROUP BY pi.product_name ORDER BY s DESC LIMIT 10`,p)).data;
+    chartData=(await apiQuery(`SELECT pi.product_name as name,COALESCE(SUM(pi.total),0) as s FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE ${df} GROUP BY pi.product_name ORDER BY s DESC LIMIT 10`,p)).data;
   }else{
     chartLabel='Top 10 Customers';
-    chartData=(await api.query(`SELECT c.name,COALESCE(SUM(po.total),0) as s FROM purchase_orders po JOIN customers c ON po.customer_id=c.id WHERE ${df} GROUP BY c.id ORDER BY s DESC LIMIT 10`,p)).data;
+    chartData=(await apiQuery(`SELECT c.name,COALESCE(SUM(po.total),0) as s FROM purchase_orders po JOIN customers c ON po.customer_id=c.id WHERE ${df} GROUP BY c.id ORDER BY s DESC LIMIT 10`,p)).data;
   }
 
-  const mo=(await api.query(`SELECT strftime('%Y-%m',po.order_date) as m,SUM(po.total) as s FROM purchase_orders po WHERE ${df} GROUP BY m ORDER BY m DESC LIMIT 12`,p)).data.reverse();
+  const mo=(await apiQuery(`SELECT SUBSTR(po.order_date,1,7) as m,SUM(po.total) as s FROM purchase_orders po WHERE ${df} GROUP BY m ORDER BY m DESC LIMIT 12`,p)).data.reverse();
 
   let detailRows=[];
   if(cid){
-    detailRows=(await api.query(`SELECT pi.product_name as pn,SUM(pi.qty) as q,SUM(pi.total) as a FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE ${df} GROUP BY pi.product_name ORDER BY a DESC`,p)).data;
+    detailRows=(await apiQuery(`SELECT pi.product_name as pn,SUM(pi.qty) as q,SUM(pi.total) as a FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE ${df} GROUP BY pi.product_name ORDER BY a DESC`,p)).data;
   }else{
-    detailRows=(await api.query(`SELECT c.cust_id as ccid,c.name as cn,SUM(po.total) as a,COUNT(po.id) as cnt FROM purchase_orders po JOIN customers c ON po.customer_id=c.id WHERE ${df} GROUP BY c.id ORDER BY a DESC LIMIT 20`,p)).data;
+    detailRows=(await apiQuery(`SELECT c.cust_id as ccid,c.name as cn,SUM(po.total) as a,COUNT(po.id) as cnt FROM purchase_orders po JOIN customers c ON po.customer_id=c.id WHERE ${df} GROUP BY c.id ORDER BY a DESC LIMIT 20`,p)).data;
   }
 
-  const sum=(await api.query(`SELECT COALESCE(SUM(po.total),0) as r,COUNT(*) as c FROM purchase_orders po WHERE ${df}`,p)).data[0];
+  const sum=(await apiQuery(`SELECT COALESCE(SUM(po.total),0) as r,COUNT(*) as c FROM purchase_orders po WHERE ${df}`,p)).data[0];
 
   const titleText=cid?$('#crC').options[$('#crC').selectedIndex].text:'All Customers';
   const detailHeader=cid?'<tr><th>Product</th><th>Qty</th><th>Revenue</th></tr>':'<tr><th>ID</th><th>Customer</th><th>Orders</th><th>Revenue</th></tr>';
@@ -1404,21 +1418,21 @@ window.refreshTaxReport=async()=>{
   const yrS=yr+'-01-01',yrE=yr+'-12-31';
 
   // Revenue by payment method
-  const revCash=(await api.query("SELECT COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='CASH'",[yrS,yrE])).data[0];
-  const revET=(await api.query("SELECT COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='E-transfer'",[yrS,yrE])).data[0];
-  const revAll=(await api.query("SELECT COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=?",[yrS,yrE])).data[0];
+  const revCash=(await apiQuery("SELECT COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='CASH'",[yrS,yrE])).data[0];
+  const revET=(await apiQuery("SELECT COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='E-transfer'",[yrS,yrE])).data[0];
+  const revAll=(await apiQuery("SELECT COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=?",[yrS,yrE])).data[0];
 
   // Distinct tax rate combos from POs
-  const revRates=(await api.query("SELECT tax_gst_rate as gr,tax_pst_rate as pr,tax_hst_rate as hr,COALESCE(SUM(tax_hst),0) as hst,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY tax_gst_rate,tax_pst_rate,tax_hst_rate ORDER BY cnt DESC",[yrS,yrE])).data;
+  const revRates=(await apiQuery("SELECT tax_gst_rate as gr,tax_pst_rate as pr,tax_hst_rate as hr,COALESCE(SUM(tax_hst),0) as hst,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY tax_gst_rate,tax_pst_rate,tax_hst_rate ORDER BY cnt DESC",[yrS,yrE])).data;
 
   // Expense totals
-  const expAll=(await api.query("SELECT COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=?",[yrS,yrE])).data[0];
+  const expAll=(await apiQuery("SELECT COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=?",[yrS,yrE])).data[0];
 
   // Distinct tax rate combos from expenses
-  const expRates=(await api.query("SELECT COALESCE(tax_gst_rate,0) as gr,COALESCE(tax_pst_rate,0) as pr,COALESCE(tax_hst_rate,0) as hr,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY tax_gst_rate,tax_pst_rate,tax_hst_rate ORDER BY cnt DESC",[yrS,yrE])).data;
+  const expRates=(await apiQuery("SELECT COALESCE(tax_gst_rate,0) as gr,COALESCE(tax_pst_rate,0) as pr,COALESCE(tax_hst_rate,0) as hr,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY tax_gst_rate,tax_pst_rate,tax_hst_rate ORDER BY cnt DESC",[yrS,yrE])).data;
 
   // Expense by category with GST/PST/HST
-  const expCats=(await api.query("SELECT name as cat,COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COALESCE(tax_gst_rate,0) as gr,COALESCE(tax_pst_rate,0) as pr,COALESCE(tax_hst_rate,0) as hr,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY name,tax_gst_rate,tax_pst_rate,tax_hst_rate ORDER BY sub DESC",[yrS,yrE])).data;
+  const expCats=(await apiQuery("SELECT name as cat,COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COALESCE(tax_gst_rate,0) as gr,COALESCE(tax_pst_rate,0) as pr,COALESCE(tax_hst_rate,0) as hr,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY name,tax_gst_rate,tax_pst_rate,tax_hst_rate ORDER BY sub DESC",[yrS,yrE])).data;
   // Merge same-name categories
   const catMap={};
   for(const c of expCats){
@@ -1430,12 +1444,12 @@ window.refreshTaxReport=async()=>{
 
   // Monthly breakdown
   const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  const moRevCash=(await api.query("SELECT strftime('%m',order_date) as m,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='CASH' GROUP BY m",[yrS,yrE])).data;
-  const moRevET=(await api.query("SELECT strftime('%m',order_date) as m,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='E-transfer' GROUP BY m",[yrS,yrE])).data;
+  const moRevCash=(await apiQuery("SELECT SUBSTR(order_date,6,2) as m,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='CASH' GROUP BY m",[yrS,yrE])).data;
+  const moRevET=(await apiQuery("SELECT SUBSTR(order_date,6,2) as m,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COALESCE(SUM(total),0) as tot,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? AND payment_method='E-transfer' GROUP BY m",[yrS,yrE])).data;
   // Monthly revenue with GST/PST split per month
-  const moRevRates=(await api.query("SELECT strftime('%m',order_date) as m,tax_gst_rate as gr,tax_pst_rate as pr,COALESCE(SUM(tax_hst),0) as hst FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY m,tax_gst_rate,tax_pst_rate",[yrS,yrE])).data;
-  const moExp=(await api.query("SELECT strftime('%m',date) as m,COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY m",[yrS,yrE])).data;
-  const moExpRates=(await api.query("SELECT strftime('%m',date) as m,COALESCE(tax_gst_rate,0) as gr,COALESCE(tax_pst_rate,0) as pr,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst FROM expenses WHERE date>=? AND date<=? GROUP BY m,tax_gst_rate,tax_pst_rate",[yrS,yrE])).data;
+  const moRevRates=(await apiQuery("SELECT SUBSTR(order_date,6,2) as m,tax_gst_rate as gr,tax_pst_rate as pr,COALESCE(SUM(tax_hst),0) as hst FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY m,tax_gst_rate,tax_pst_rate",[yrS,yrE])).data;
+  const moExp=(await apiQuery("SELECT SUBSTR(date,6,2) as m,COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY m",[yrS,yrE])).data;
+  const moExpRates=(await apiQuery("SELECT SUBSTR(date,6,2) as m,COALESCE(tax_gst_rate,0) as gr,COALESCE(tax_pst_rate,0) as pr,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst FROM expenses WHERE date>=? AND date<=? GROUP BY m,tax_gst_rate,tax_pst_rate",[yrS,yrE])).data;
 
   // Split HST into estimated GST/PST
   function splitHST(hst,gr,pr){const gp=gr+pr;return gp>0?{gst:hst*(gr/gp),pst:hst*(pr/gp)}:{gst:0,pst:0};}
@@ -1595,12 +1609,12 @@ window.exportTaxXlsx=async()=>{
 let _geocodeCache={}; // address → {lat,lng} cache to avoid repeat API calls
 
 window.openDeliveryOptimizer=async()=>{
-  const ci=(await api.query("SELECT store_address,store_lat,store_lng,gmap_api_key FROM company_info WHERE id=1")).data[0]||{};
+  const ci=(await apiQuery("SELECT store_address,store_lat,store_lng,gmap_api_key FROM company_info WHERE id=1")).data[0]||{};
   if(!ci.gmap_api_key||!ci.store_lat){alert('Settings에서 Google Maps API Key와 출발지 주소를 먼저 설정하세요.');return;}
 
   // Get ALL non-cancelled POs that have a customer with address OR have delivery coords
   const today=new Date().toLocaleDateString('en-CA');
-  const orders=(await api.query(`SELECT po.id,po.order_date,po.delivery_date,po.delivery_address,po.total,po.order_status,po.payment_status,po.payment_method,po.note,po.delivered,
+  const orders=(await apiQuery(`SELECT po.id,po.order_date,po.delivery_date,po.delivery_address,po.total,po.order_status,po.payment_status,po.payment_method,po.note,po.delivered,
       po.customer_id as cid, c.name as cn,c.cust_id as ccid,c.address as cust_addr,c.lat as cust_lat,c.lng as cust_lng
     FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id
     WHERE (po.order_status NOT IN ('canceled','cancelled','rejected') OR po.order_status IS NULL OR po.order_status='')
@@ -1737,7 +1751,7 @@ window.runDeliveryOptimize=async()=>{
             lat=geo.lat;lng=geo.lng;
             _geocodeCache[addr]={lat,lng};
             // Save to customer for future reuse
-            if(custId) await api.run("UPDATE customers SET lat=?,lng=? WHERE id=?",[lat,lng,custId]);
+            if(custId) await apiRun("UPDATE customers SET lat=?,lng=? WHERE id=?",[lat,lng,custId]);
             geocoded++;
           } else {
             geoFailed++;
@@ -1906,55 +1920,168 @@ function haversine(lat1,lng1,lat2,lng2){
 }
 
 // ============================================================
-// BACKUP
+// 백업 · 연결 (Supabase + 로컬 자동 백업)
 // ============================================================
-async function loadBackup(){destroyCharts();$('#hd').innerText='백업 / 복원';const info=await api.getDBInfo();const i=info.ok?info:{fileSize:0,path:'',counts:{catalog:0,customers:0,orders:0,materials:0,expenses:0},backup:{count:0,latest:'-',dir:''}};
-  $('#ct').innerHTML=`<div class="info-box warn">💡 Auto-backup every 30 minutes. Manual backup recommended.</div>
-    <div class="card" style="max-width:600px;margin-bottom:20px"><h3>Database Info</h3>
+const fTime=iso=>{if(!iso)return '-';const d=new Date(iso);return `${ymd(d)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;};
+async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결';
+  const info=await api.getDBInfo();
+  const st=info.ok?info:await api.appState();
+  const c=info.ok?info.counts:null;
+  const online=st.mode==='online';
+  $('#ct').innerHTML=`
+    <div class="card" style="max-width:700px;margin-bottom:20px"><h3>☁️ Supabase 연결</h3>
       <div class="db-info-grid">
-        <div class="db-info-item"><div class="label">File Size</div><div class="value">${fSize(i.fileSize)}</div></div>
-        <div class="db-info-item"><div class="label">Path</div><div class="value" style="font-size:.8em;word-break:break-all">${esc(i.path)}</div></div>
-        <div class="db-info-item"><div class="label">Products / Customers</div><div class="value">${fN(i.counts.catalog)} / ${fN(i.counts.customers)}</div></div>
-        <div class="db-info-item"><div class="label">POs / Materials</div><div class="value">${fN(i.counts.orders)} / ${fN(i.counts.materials)}</div></div>
-        <div class="db-info-item"><div class="label">Expenses</div><div class="value">${fN(i.counts.expenses)}</div></div>
-        <div class="db-info-item"><div class="label">Auto Backups</div><div class="value">${i.backup.count} (Latest: ${i.backup.latest})</div></div>
-      </div></div>
-    <div class="btn-group" style="gap:15px"><button class="btn blue" onclick="doBackup()" style="padding:15px 30px;font-size:1em">💾 Manual Backup</button><button class="btn red" onclick="doRestore()" style="padding:15px 30px;font-size:1em">📂 Restore</button></div><div id="bkMsg"></div>
-    <div class="card" style="max-width:600px;margin-top:20px" id="dbLocCard"><h3>☁️ DB 저장 위치</h3><div class="loading">로딩 중...</div></div>`;
-  renderDBLocation();
+        <div class="db-info-item"><div class="label">상태</div><div class="value">${online?'<span class="badge badge-green">온라인</span>':'<span class="badge badge-orange">오프라인 (보기 전용)</span>'}</div></div>
+        <div class="db-info-item"><div class="label">로그인 계정</div><div class="value" style="font-size:.85em">${esc(st.user?.email||'-')}</div></div>
+        <div class="db-info-item"><div class="label">프로젝트</div><div class="value" style="font-size:.85em">${esc(st.projectRef||'-')}</div></div>
+        ${c?`<div class="db-info-item"><div class="label">Products / Customers</div><div class="value">${fN(c.catalog)} / ${fN(c.customers)}</div></div>
+        <div class="db-info-item"><div class="label">POs / 재고 품목</div><div class="value">${fN(c.orders)} / ${fN(c.materials)}</div></div>
+        <div class="db-info-item"><div class="label">Expenses</div><div class="value">${fN(c.expenses)}</div></div>`:''}
+      </div>
+      <div class="btn-group" style="gap:10px;margin-top:12px">
+        ${online?'':'<button class="btn green" onclick="doReconnect()">🔌 다시 연결</button>'}
+        <button class="btn gray" onclick="doLogout()">로그아웃</button>
+        <button class="btn gray" onclick="showSetup(true)">연결 설정 바꾸기</button>
+        <button class="btn gray" onclick="exportConn()" title="직원 컴퓨터에서 연결 설정을 한 번에 불러올 수 있는 파일을 만듭니다">직원 컴퓨터용 연결 파일 만들기</button>
+      </div><div id="connMsg"></div>
+    </div>
+    <div class="card" style="max-width:700px;margin-bottom:20px"><h3>💾 로컬 자동 백업</h3>
+      <div class="info-box" style="font-size:.85em">데이터는 Supabase에 저장되고, 만약을 대비해 아래 폴더에도 자동으로 사본을 저장합니다. (로그인할 때, 30분마다, 앱을 닫을 때)<br>
+        인터넷이 끊기면 이 사본을 <strong>보기 전용</strong>으로 열 수 있습니다. 날짜별 사본은 14일치를 보관하고, 영수증 사진도 함께 저장합니다.</div>
+      <div class="db-info-grid">
+        <div class="db-info-item" style="grid-column:1/-1"><div class="label">백업 폴더</div><div class="value" style="font-size:.85em;word-break:break-all">${esc(st.backupDir||'')}</div></div>
+        <div class="db-info-item"><div class="label">마지막 백업</div><div class="value" id="bkLast">${fTime(st.lastBackup)}</div></div>
+      </div>
+      <div class="btn-group" style="gap:10px;margin-top:12px">
+        <button class="btn blue" onclick="doBackup()" ${online?'':'disabled'}>💾 지금 백업</button>
+        <button class="btn" onclick="chooseBackupDir()">📁 백업 폴더 바꾸기</button>
+        <button class="btn gray" onclick="api.backupOpenDir()">📂 백업 폴더 열기</button>
+      </div><div id="bkMsg"></div>
+    </div>
+    <div class="card" style="max-width:700px"><h3>📥 기존 데이터 가져오기</h3>
+      <div class="info-box" style="font-size:.85em">이전 버전에서 쓰던 DB 파일(<strong>inventory.sqlite</strong>)이나 로컬 백업 파일(<strong>gyeongyang-backup.sqlite</strong>)의 데이터를 Supabase로 올립니다. 영수증 사진도 함께 올립니다.<br>
+        Supabase에 데이터가 <strong>하나도 없을 때만</strong> 할 수 있습니다. (덮어쓰기 방지) 확인 대기 중인 영수증은 옮기지 않습니다.</div>
+      <button class="btn green" onclick="doImportOld()" ${online&&c&&!(c.catalog||c.customers||c.orders||c.materials||c.expenses)?'':'disabled'}>📥 파일 선택해서 가져오기</button>
+      <div id="impMsg"></div>
+    </div>`;
+}
+window.doBackup=async()=>{
+  const m=$('#bkMsg');if(m)m.innerHTML='<div class="info-box" style="margin-top:8px">백업하는 중... (처음에는 영수증 사진을 내려받느라 시간이 걸릴 수 있습니다)</div>';
+  const r=await api.backupNow();
+  if(!m)return;
+  if(r.ok){m.innerHTML=`<div class="info-box success" style="margin-top:8px">✅ 백업했습니다: ${esc(r.file)}${r.photos?` · 영수증 사진 ${r.photos}장 저장`:''}${r.photoErrors?` · 사진 ${r.photoErrors}장은 내려받지 못했습니다`:''}</div>`;const l=$('#bkLast');if(l)l.textContent=fTime(r.at);}
+  else m.innerHTML=`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error||'실패')}</div>`;
+};
+window.chooseBackupDir=async()=>{const r=await api.backupChooseDir();if(r.ok)loadBackup();else if(r.error)alert(r.error);};
+window.exportConn=async()=>{
+  if(!confirm('연결 파일에는 앱 DB 비밀번호가 들어 있습니다.\n직원 컴퓨터에서 불러온 뒤에는 파일을 지워 주세요. 계속할까요?'))return;
+  const r=await api.cloudExportConfig();
+  if(r.ok)$('#connMsg').innerHTML=`<div class="info-box success" style="margin-top:8px">✅ 저장했습니다: ${esc(r.path)}<br>직원 컴퓨터의 첫 화면에서 [연결 파일 불러오기]로 선택하세요. 직원은 자기 이메일과 비밀번호로 로그인합니다.</div>`;
+  else if(r.error)$('#connMsg').innerHTML=`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`;
+};
+window.doImportOld=async()=>{
+  if(!confirm('선택한 파일의 데이터를 Supabase로 올립니다. 계속할까요?'))return;
+  const m=$('#impMsg');m.innerHTML='<div class="info-box" style="margin-top:8px">⏳ 가져오는 중... 영수증 사진이 많으면 몇 분 걸릴 수 있습니다.</div>';
+  const r=await api.importOldDb();
+  if(r.ok){
+    const t=r.tables||{};
+    m.innerHTML=`<div class="info-box success" style="margin-top:8px">✅ 가져왔습니다. 거래처 ${t.customers||0}, 제품 ${t.catalog||0}, PO ${t.purchase_orders||0}, Expense ${t.expenses||0}건 · 영수증 사진 ${r.receipts.uploaded}장${r.receipts.missing?` (찾지 못한 사진 ${r.receipts.missing}장)`:''}</div>`;
+    setTimeout(loadBackup,2500);
+  }else m.innerHTML=r.error?`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`:'';
+};
+window.doLogout=async()=>{
+  if(!confirm('로그아웃할까요? (로그아웃 전에 로컬 백업을 한 번 합니다)'))return;
+  await api.logout();location.reload();
+};
+window.doReconnect=async()=>{
+  const s=await api.reconnect();
+  if(s.mode==='online'){location.reload();return;}
+  if(s.networkError&&window._appMode==='offline'){alert('아직 인터넷에 연결할 수 없습니다.');return;}
+  const b=document.getElementById('offBar');if(b)b.remove();
+  window._appMode=null;
+  if(s.networkError)showNoNetwork(s.offlineAvailable);
+  else showLogin(s.error?`다시 로그인하세요: ${s.error}`:'다시 로그인하세요.');
+};
+if(window.api?.onBackupStatus){
+  window.api.onBackupStatus(p=>{
+    if(p.state==='closing')updBar('💾 앱을 닫기 전에 백업하는 중입니다...','#7F8C8D');
+    if(p.state==='done'){const l=$('#bkLast');if(l)l.textContent=fTime(p.at);}
+  });
 }
 
-window.renderDBLocation=async()=>{
-  const card=$('#dbLocCard');if(!card||!api.getDBLocation)return;
-  const L=await api.getDBLocation();if(!L.ok)return;
-  const where=L.inOneDrive?'<span class="badge badge-green">OneDrive 동기화 폴더</span>':L.isDefault?'<span class="badge badge-orange">이 컴퓨터 기본 위치</span>':'<span class="badge badge-blue">사용자 지정 폴더</span>';
-  const conflict=L.conflicts&&L.conflicts.length?`<div class="info-box err" style="margin-top:10px">⚠️ OneDrive 충돌 사본이 있습니다: ${L.conflicts.map(esc).join(', ')}<br><small>두 컴퓨터에서 동시에 입력했을 때 생기는 파일입니다. 현재 앱은 ${esc('inventory.sqlite')}만 사용하므로, 충돌 사본에만 있는 입력 내용은 직접 확인해야 합니다.</small></div>`:'';
-  const odBtn=L.oneDrive&&!L.inOneDrive?`<button class="btn green" onclick="changeDBLoc('onedrive')">☁️ OneDrive로 옮기기</button>`:'';
-  const localBtn=!L.isDefault?`<button class="btn gray" onclick="changeDBLoc('local')">💻 이 컴퓨터 기본 위치로</button>`:'';
-  card.innerHTML=`<h3>☁️ DB 저장 위치</h3>
-    <div style="margin-bottom:8px">${where}</div>
-    <div style="font-size:.85em;word-break:break-all;color:var(--text-muted)">${esc(L.path)}</div>
-    ${L.oneDrive?'':'<div class="info-box warn" style="margin-top:10px">이 컴퓨터에서 OneDrive 폴더를 찾지 못했습니다. OneDrive에 로그인했는지 확인하세요.</div>'}
-    ${conflict}
-    <div class="info-box" style="margin-top:10px;font-size:.85em">💡 OneDrive에 저장하면 여러 컴퓨터에서 같은 데이터를 쓸 수 있습니다. 다만 <strong>동시에 두 컴퓨터에서 열지 마세요.</strong> 한 컴퓨터에서 앱을 종료하고 OneDrive 동기화가 끝난 뒤 다른 컴퓨터에서 여는 것이 안전합니다. DB 폴더는 OneDrive에서 "항상 이 디바이스에 유지"로 설정하는 것을 권장합니다.</div>
-    <div class="btn-group" style="gap:10px;margin-top:10px">${odBtn}<button class="btn" onclick="changeDBLoc('pick')">📁 다른 폴더 선택</button>${localBtn}</div>
-    <div id="dbLocMsg"></div>`;
-};
+// ============================================================
+// 시작 화면: 연결 설정 → 로그인 → (인터넷이 없으면) 오프라인 보기
+// ============================================================
+function gate(html){
+  let g=document.getElementById('gate');
+  if(!g){g=document.createElement('div');g.id='gate';document.body.appendChild(g);}
+  g.innerHTML=`<div class="gate-box"><div class="gate-logo">🎓 나만의 경영박사</div>${html}</div>`;
+}
+function closeGate(){const g=document.getElementById('gate');if(g)g.remove();}
+const gateMsg=(html)=>{const m=$('#gateMsg');if(m)m.innerHTML=html;};
 
-window.changeDBLoc=async(mode)=>{
-  const msg=$('#dbLocMsg');
-  if(msg)msg.innerHTML='<div class="info-box" style="margin-top:8px">DB를 옮기는 중...</div>';
-  const r=await api.changeDBLocation(mode);
-  if(r.ok){
-    if(msg)msg.innerHTML=`<div class="info-box success" style="margin-top:8px">✅ 이제 이 위치의 DB를 사용합니다: ${esc(r.path)}<br>화면을 새로 고칩니다...</div>`;
-    setTimeout(()=>location.reload(),1500);
-  }else if(msg){
-    msg.innerHTML=r.error==='Cancelled'?'':`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error||'실패')}</div>`;
+window.showSetup=(fromSettings)=>{
+  gate(`<h3>Supabase 연결 설정</h3>
+    <div class="info-box" style="font-size:.85em">사장님이 처음 한 번 입력합니다. 직원 컴퓨터는 [연결 파일 불러오기]를 쓰면 편합니다. 자세한 방법은 설치 가이드를 참고하세요.</div>
+    <div class="fg"><label>Session pooler 주소 <span style="font-weight:normal;color:var(--text-muted)">(Connect → Session pooler)</span></label><input id="suUri" placeholder="postgresql://postgres.xxxx:[YOUR-PASSWORD]@aws-...pooler.supabase.com:5432/postgres"></div>
+    <div class="fg"><label>앱 DB 비밀번호 <span style="font-weight:normal;color:var(--text-muted)">(setup.sql에서 정한 app_desktop 비밀번호)</span></label><input id="suPw" type="password" autocomplete="off"></div>
+    <div class="fg"><label>Publishable key <span style="font-weight:normal;color:var(--text-muted)">(Project Settings → API Keys)</span></label><input id="suKey" placeholder="sb_publishable_..."></div>
+    <div style="display:flex;gap:8px;justify-content:space-between;margin-top:12px">
+      <button class="btn gray" onclick="importConn()">📄 연결 파일 불러오기</button>
+      <span>${fromSettings?'<button class="btn gray" onclick="closeGate()">취소</button> ':''}<button class="btn" onclick="setupTest()">🔌 연결 테스트</button> <button class="btn green" onclick="setupSave()">저장</button></span>
+    </div><div id="gateMsg"></div>`);
+};
+const suConf=()=>({poolerUri:$('#suUri').value.trim(),appPassword:$('#suPw').value,publishableKey:$('#suKey').value.trim()});
+window.setupTest=async()=>{gateMsg('<div class="info-box" style="margin-top:10px">확인하는 중...</div>');const r=await api.cloudTest(suConf());gateMsg(r.ok?'<div class="info-box success" style="margin-top:10px">✅ 연결되었습니다. 저장을 누르세요.</div>':`<div class="info-box err" style="margin-top:10px">❌ ${esc(r.error)}</div>`);};
+window.setupSave=async()=>{gateMsg('<div class="info-box" style="margin-top:10px">확인하는 중...</div>');const r=await api.cloudSaveConfig(suConf());if(r.ok)showLogin();else gateMsg(`<div class="info-box err" style="margin-top:10px">❌ ${esc(r.error)}</div>`);};
+window.importConn=async()=>{const r=await api.cloudImportConfig();if(r.ok){alert('연결 설정을 불러왔습니다.\n보안을 위해 연결 파일은 지워 주세요.');showLogin();}else if(r.error)gateMsg(`<div class="info-box err" style="margin-top:10px">❌ ${esc(r.error)}</div>`);};
+
+window.showLogin=(msg)=>{
+  gate(`<h3>로그인</h3>
+    ${msg?`<div class="info-box warn">${esc(msg)}</div>`:''}
+    <div class="fg"><label>이메일</label><input id="liEmail" type="email" autocomplete="username"></div>
+    <div class="fg"><label>비밀번호</label><input id="liPw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()"></div>
+    <div style="display:flex;gap:8px;justify-content:space-between;margin-top:12px">
+      <button class="btn gray" onclick="showSetup()">연결 설정 바꾸기</button>
+      <button class="btn green" onclick="doLogin()" style="padding:10px 30px">로그인</button>
+    </div><div id="gateMsg"></div>`);
+  setTimeout(()=>$('#liEmail')?.focus(),50);
+};
+window.doLogin=async()=>{
+  gateMsg('<div class="info-box" style="margin-top:10px">로그인하는 중...</div>');
+  const r=await api.login($('#liEmail').value,$('#liPw').value);
+  if(r.ok){closeGate();enterApp(r);return;}
+  if(r.networkError){showNoNetwork(r.offlineAvailable);return;}
+  gateMsg(`<div class="info-box err" style="margin-top:10px">❌ ${esc(r.error)}</div>`);
+};
+function showNoNetwork(offlineAvailable){
+  gate(`<h3>📴 인터넷에 연결할 수 없습니다</h3>
+    <div class="info-box warn">Supabase에 접속하지 못했습니다. 인터넷 연결을 확인하세요.${offlineAvailable?'<br>그동안 이 컴퓨터의 마지막 백업을 <strong>보기 전용</strong>으로 열 수 있습니다. (입력과 수정은 할 수 없습니다)':''}</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+      ${offlineAvailable?'<button class="btn" onclick="openOffline()">📖 오프라인으로 보기</button>':''}
+      <button class="btn green" onclick="startApp()">🔄 다시 시도</button>
+    </div><div id="gateMsg"></div>`);
+}
+window.openOffline=async()=>{const r=await api.goOffline();if(r.ok){closeGate();enterApp(r);}else gateMsg(`<div class="info-box err" style="margin-top:10px">❌ ${esc(r.error)}</div>`);};
+
+function enterApp(st){
+  window._appMode=st.mode;
+  const old=document.getElementById('offBar');if(old)old.remove();
+  if(st.mode==='offline'){
+    const b=document.createElement('div');b.id='offBar';
+    b.innerHTML=`📴 오프라인 보기 전용입니다. 마지막 백업: ${esc(fTime(st.lastBackup))} · 입력과 수정은 인터넷이 연결된 뒤에 할 수 있습니다. <button onclick="doReconnect()">🔌 다시 연결</button>`;
+    document.body.appendChild(b);
   }
+  load('dash');
+}
+window.startApp=async()=>{
+  const st=await api.appState();
+  if(!st.configured)return showSetup();
+  if(st.mode==='online'||st.mode==='offline'){closeGate();return enterApp(st);}
+  if(st.networkError)return showNoNetwork(st.offlineAvailable);
+  showLogin(st.error?`자동 로그인에 실패했습니다: ${st.error}`:'');
 };
 
-window.doBackup=async()=>{$('#bkMsg').innerHTML='<div class="info-box">Backing up...</div>';const r=await api.backupDB();if(r.ok)$('#bkMsg').innerHTML=`<div class="info-box success">✅ Backup saved: ${esc(r.path)}</div>`;else $('#bkMsg').innerHTML=`<div class="info-box err">❌ Failed: ${esc(r.error||'Cancelled')}</div>`;};
-window.doRestore=async()=>{if(!confirm('Current data will be replaced. Continue?'))return;$('#bkMsg').innerHTML='<div class="info-box">Restoring...</div>';const r=await api.restoreDB();if(r.ok){$('#bkMsg').innerHTML='<div class="info-box success">✅ Restored! Refreshing...</div>';setTimeout(()=>location.reload(),1500);}else $('#bkMsg').innerHTML=`<div class="info-box err">❌ ${esc(r.error||'Cancelled')}</div>`;};
 
 function load(p){switch(p){
   case'dash':return loadDash();
@@ -1968,7 +2095,7 @@ function load(p){switch(p){
   case'companyInfo':return loadCompanyInfo();
   case'backup':return loadBackup();
 }}
-load('dash');
+startApp();
 
 // Show app version in sidebar
 if(window.api?.getAppVersion){

@@ -1,6 +1,7 @@
 -- ============================================================
--- 나만의 경영박사 v4.5 — Sample Data (한식당 "서울맛집")
--- Run this AFTER fresh app launch (tables already created)
+-- 나만의 경영박사 — Sample Data (한식당 "서울맛집")
+-- Supabase(PostgreSQL)용 시험 데이터입니다. supabase/setup.sql을 먼저 실행한 뒤, SQL Editor에서 실행하세요.
+-- ⚠️ 실제 장사 데이터가 있는 DB에는 실행하지 마세요.
 -- ============================================================
 
 -- Company Info
@@ -15,12 +16,13 @@ WHERE id=1;
 -- ============================================================
 -- RAW MATERIAL DB (ingredient names list)
 -- ============================================================
-INSERT OR IGNORE INTO material_db (name) VALUES
+INSERT INTO material_db (name) VALUES
   ('쌀 (Rice)'),('고추장 (Gochujang)'),('된장 (Doenjang)'),('간장 (Soy Sauce)'),
   ('참기름 (Sesame Oil)'),('고춧가루 (Chili Flakes)'),('마늘 (Garlic)'),('양파 (Onion)'),
   ('소고기 (Beef)'),('돼지고기 (Pork)'),('닭고기 (Chicken)'),('두부 (Tofu)'),
   ('배추 (Napa Cabbage)'),('무 (Radish)'),('당면 (Glass Noodles)'),('김 (Seaweed)'),
-  ('계란 (Eggs)'),('시금치 (Spinach)'),('콩나물 (Bean Sprouts)'),('설탕 (Sugar)');
+  ('계란 (Eggs)'),('시금치 (Spinach)'),('콩나물 (Bean Sprouts)'),('설탕 (Sugar)')
+ON CONFLICT (name) DO NOTHING;
 
 -- ============================================================
 -- MATERIALS (actual inventory)
@@ -368,3 +370,9 @@ UPDATE purchase_orders SET payment_status=CASE
   WHEN paid_amount<=0 THEN 'Unpaid'
   WHEN paid_amount>=total-0.005 THEN 'Paid'
   ELSE 'Partial' END;
+
+-- ============================================================
+-- 자동 번호를 넣은 데이터 다음으로 맞춥니다.
+-- ============================================================
+SELECT setval(pg_get_serial_sequence(t, 'id'), COALESCE((xpath('/row/m/text()', query_to_xml('SELECT MAX(id) AS m FROM ' || t, false, true, '')))[1]::text::bigint, 0) + 1, false)
+FROM unnest(ARRAY['material_db','materials','customers','catalog','purchase_orders','po_items','payment_log','expenses']) AS t;
