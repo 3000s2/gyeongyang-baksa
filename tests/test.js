@@ -457,6 +457,16 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
       ];
       for (const b of bad) { let f = false; try { ctx.buildConfig(b); } catch (e) { f = true; } assert(f, JSON.stringify(b).slice(0, 60)); }
     });
+    await it('WebSocket이 없는 Node(Electron 28)에서도 Supabase 클라이언트가 만들어짐', () => {
+      const fnSrc2 = src.slice(src.indexOf('function clientOptions'), src.indexOf('function client()'));
+      const clientOptions = new Function('require', fnSrc2 + '; return clientOptions;')(require);
+      const saved = globalThis.WebSocket; delete globalThis.WebSocket;
+      try {
+        const { createClient } = require('@supabase/supabase-js');
+        const c = createClient('https://abcdefghij.supabase.co', 'sb_publishable_x', clientOptions({ getItem: () => null, setItem() { }, removeItem() { } }, fetch));
+        assert(typeof c.auth.signInWithPassword === 'function' && c.storage, 'client');
+      } finally { if (saved) globalThis.WebSocket = saved; }
+    });
     await it('비밀 키(secret/service_role)는 앱 코드 어디에도 쓰지 않음', () => {
       for (const f of ['electron/main.js', 'electron/cloud.js', 'electron/preload.js', 'src/app.js']) assert(!/service_role|sb_secret_[A-Za-z0-9]/.test(read(f)), f);
     });

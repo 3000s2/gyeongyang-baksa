@@ -1,6 +1,6 @@
 {
   "name": "gyeongyang-baksa",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "description": "나만의 경영박사 — Business Management App",
   "author": "3000s2",
   "main": "electron/main.js",
@@ -23,6 +23,7 @@
     "chart.js": "^4.6.3",
     "electron-updater": "^6.3.9",
     "pg": "^8.23.1",
+    "ws": "^8.23.2",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

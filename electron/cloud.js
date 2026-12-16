@@ -79,15 +79,20 @@ const authStorage = {
   setItem: (k, v) => { const c = readCfg(); c.session = c.session || {}; c.session[k] = enc(v); writeCfg(c); },
   removeItem: (k) => { const c = readCfg(); if (c.session) { delete c.session[k]; writeCfg(c); } }
 };
+// Electron 28의 Node(18)에는 WebSocket이 없어서 supabase-js가 시작하지 못합니다. 'ws' 패키지를 대신 넘겨 줍니다.
+function clientOptions(storage, fetchFn) {
+  return {
+    auth: { storage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+    global: { fetch: fetchFn },
+    realtime: { transport: require('ws') }
+  };
+}
 function client() {
   if (supa) return supa;
   const c = getConfig();
   if (!c.supabaseUrl) throw new Error('Supabase 연결 설정이 없습니다.');
   const { createClient } = require('@supabase/supabase-js');
-  supa = createClient(c.supabaseUrl, c.publishableKey, {
-    auth: { storage: authStorage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
-    global: { fetch: (...a) => net.fetch(...a) }
-  });
+  supa = createClient(c.supabaseUrl, c.publishableKey, clientOptions(authStorage, (...a) => net.fetch(...a)));
   return supa;
 }
 
