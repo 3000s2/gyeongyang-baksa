@@ -1,5 +1,5 @@
 /**
- * 나만의 경영박사 v4.10 — Test Suite
+ * 나만의 경영박사 v4.12 — Test Suite
  * 
  * Usage:
  *   cd project-folder
@@ -735,7 +735,7 @@ describe('화면 출력 이스케이프 (app.js)', () => {
     assertEqual(esc(null), '', 'null'); assertEqual(esc(12.5), '12.5', 'number');
   });
   it('사용자 데이터 필드가 모두 esc()를 거쳐 출력됨', () => {
-    const fields = /\.(name|note|notes|cn|ccid|cph|caddr|phone|address|contact|product_name|pname|cust_id|display|delivery_address|order_date|payment_method|payment_status|date|uom|cat|receipt_path)\b/;
+    const fields = /\.(description|name|note|notes|cn|ccid|cph|caddr|phone|address|contact|product_name|pname|cust_id|display|delivery_address|order_date|payment_method|payment_status|date|uom|cat|receipt_path)\b/;
     const bad = [];
     let i = 0;
     while ((i = src.indexOf('${', i)) >= 0) {
@@ -847,6 +847,62 @@ describe('영수증 인식 결과 해석 (electron/receipt-ai.js)', () => {
     assertEqual(rai.normalizeEndpoint('https://abc.cognitiveservices.azure.com/'), 'https://abc.cognitiveservices.azure.com', 'trim slash');
     let failed = false; try { rai.normalizeEndpoint('abc.com'); } catch (e) { failed = true; }
     assert(failed, 'reject');
+  });
+});
+
+
+describe('영수증 품목 라인과 HST 배분', () => {
+  const rai = require('../electron/receipt-ai');
+  const cur = n => ({ valueCurrency: { amount: n } });
+  const line = (content, desc, total, qty, price) => ({ content, valueObject: { Description: { valueString: desc }, TotalPrice: total != null ? cur(total) : undefined, Quantity: qty != null ? { valueNumber: qty } : undefined, Price: price != null ? cur(price) : undefined } });
+  it('과세 표시(H)가 있으면 표시된 줄만 과세', () => {
+    const it = rai.parseItems({ valueArray: [line('MILK 5.49', 'MILK', 5.49), line('TOWEL 12.99 H', 'TOWEL', 12.99)] }, true);
+    assertEqual(it.length, 2, 'count'); assertEqual(it[0].taxable, false, 'milk'); assertEqual(it[1].taxable, true, 'towel');
+  });
+  it('표시가 없으면 세금 있는 영수증의 모든 줄을 과세', () => {
+    const it = rai.parseItems({ valueArray: [line('A 10.00', 'A', 10), line('B 5.00', 'B', 5)] }, true);
+    assert(it.every(i => i.taxable), 'all taxable');
+    assert(rai.parseItems({ valueArray: [line('A', 'A', 10)] }, false).every(i => !i.taxable), 'no tax receipt');
+  });
+  it('TotalPrice가 없으면 단가 × 수량', () => {
+    const it = rai.parseItems({ valueArray: [line('SOAP', 'SOAP', null, 2, 1.5)] }, true);
+    assertEqual(it[0].amount, 3, 'amount'); assertEqual(it[0].unitPrice, 1.5, 'unit');
+  });
+  it('HST를 과세 줄 금액 비율로 나누고 합계를 맞춤', () => {
+    const al = rai.allocateTax([{ amount: 5.49, taxable: false }, { amount: 12.99, taxable: true }, { amount: 3, taxable: true }], 2.79);
+    assertEqual(al[0].hst, 0, 'exempt');
+    assertClose(al[1].hst + al[2].hst, 2.79, 0.0001, 'sum equals receipt HST');
+    assertClose(al[1].hst, 2.27, 0.001, 'proportional');
+  });
+  it('세 줄로 나눠도 반올림 합계가 정확', () => {
+    const al = rai.allocateTax([{ amount: 1, taxable: true }, { amount: 1, taxable: true }, { amount: 1, taxable: true }], 1.00);
+    assertClose(al.reduce((s, i) => s + i.hst, 0), 1.00, 0.0001, 'sum');
+  });
+  it('parseReceiptResult가 품목과 라인 합계 경고를 돌려줌', () => {
+    const r = { analyzeResult: { documents: [{ fields: { MerchantName: { valueString: 'X' }, TransactionDate: { valueDate: '2026-12-01' },
+      Subtotal: cur(20), TotalTax: cur(2.6), Total: cur(22.6), Items: { valueArray: [line('A 10 H', 'A', 10), line('B 5 H', 'B', 5)] } } }] } };
+    const p = rai.parseReceiptResult(r);
+    assertEqual(p.items.length, 2, 'items'); assert(p.warnings.some(w => w.includes('품목 라인 합계')), 'line sum warning');
+  });
+  it('면세 줄이 섞이면 세율을 과세 라인 기준으로 계산', () => {
+    const r = { analyzeResult: { documents: [{ fields: { MerchantName: { valueString: 'X' }, TransactionDate: { valueDate: '2026-12-01' },
+      Subtotal: cur(30), TotalTax: cur(1.3), Total: cur(31.3), Items: { valueArray: [line('MILK 20.00', 'MILK', 20), line('SOAP 10.00 H', 'SOAP', 10)] } } }] } };
+    assertEqual(rai.parseReceiptResult(r).hstRate, 13, '13% on taxable lines (not 4.33%)');
+  });
+  it('expense_items 테이블과 Expense 삭제 시 함께 삭제', () => {
+    setupTestDB(); db.pragma('foreign_keys = ON');
+    const eid = db.prepare("INSERT INTO expenses (name,amount,date) VALUES ('식자재',15,'2026-12-01')").run().lastInsertRowid;
+    db.prepare("INSERT INTO expense_items (expense_id,line_no,description,amount) VALUES (?,1,'A',10),(?,2,'B',5)").run(eid, eid);
+    db.prepare('DELETE FROM expenses WHERE id=?').run(eid);
+    assertEqual(db.prepare('SELECT COUNT(*) c FROM expense_items').get().c, 0, 'cascade');
+  });
+  it('이미 있던 expense_drafts에 items_json 열 추가', () => {
+    const d = new Database(':memory:');
+    d.exec("CREATE TABLE expense_drafts (id INTEGER PRIMARY KEY, file_rel TEXT NOT NULL, file_hash TEXT UNIQUE)");
+    initSchema(d);
+    assert(d.prepare('PRAGMA table_info(expense_drafts)').all().some(c => c.name === 'items_json'), 'column added');
+    initSchema(d); // 두 번 실행해도 오류 없음
+    d.close();
   });
 });
 

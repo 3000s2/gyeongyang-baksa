@@ -23,9 +23,9 @@
 - 화면(`src/app.js`)에서 HTML에 넣는 사용자 데이터는 반드시 `esc()`를 거칩니다. `onclick` 같은 속성에는 숫자 id만 넘기고, 문자열은 `data-*` 속성에 넣어 읽습니다.
 - 여러 단계로 저장해야 하는 작업은 `electron/po-service.js`처럼 main 프로세스에서 한 트랜잭션으로 처리합니다.
 - 매출 집계 쿼리에는 취소 주문을 제외하는 `ACT_PO` / `ACT_PO_A` 조건을 붙입니다.
-- 상용화 전이므로 DB 스키마는 `electron/db-schema.js`의 CREATE TABLE만 고칩니다. 상용화 이후에는 마이그레이션 단계를 다시 만들어야 합니다.
+- DB 스키마는 `electron/db-schema.js`에서 관리합니다. 사용 중인 DB가 있으므로, 새 테이블은 CREATE TABLE IF NOT EXISTS로, 기존 테이블의 새 열은 `addColumnIfMissing()`으로 추가합니다.
 
 ## 확인
 
-- 수정 후 `npm test`를 실행하고 모두 통과해야 합니다.
+- 수정 후 `npm test`를 실행하고 모두 통과해야 합니다. (`npm test`는 Electron의 Node로, `npm run test:node`는 일반 node로 실행합니다. better-sqlite3가 어느 쪽용으로 빌드되어 있는지에 따라 고릅니다.)
 - 화면 코드(`src/app.js`)의 함수는 가능하면 테스트에서 소스를 직접 읽어 실행하는 방식으로 검사합니다.

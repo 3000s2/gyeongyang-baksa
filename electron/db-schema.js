@@ -1,6 +1,12 @@
 // DB 스키마 생성 (main.js와 tests가 함께 사용합니다)
-// 상용화 전이므로 이전 버전 DB를 위한 마이그레이션(ALTER TABLE)은 두지 않습니다.
-// 상용화 이후에 열을 추가할 때는 이 파일에 마이그레이션 단계를 다시 만들어야 합니다.
+// 새 테이블은 CREATE TABLE IF NOT EXISTS로 만듭니다.
+// 이미 있는 테이블에 열을 추가할 때는 아래 addColumnIfMissing()을 씁니다. (사용 중인 DB가 있으므로)
+
+function addColumnIfMissing(db, table, column, def) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+}
+
 function initSchema(db) {
   db.exec(`
   CREATE TABLE IF NOT EXISTS company_info (
@@ -158,7 +164,22 @@ function initSchema(db) {
     warnings TEXT DEFAULT '',
     error TEXT DEFAULT '',
     expense_id INTEGER,
+    items_json TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now','localtime'))
+  );
+
+  -- 영수증 품목 라인 (Expense 1건에 여러 줄). hst는 영수증 HST 총액을 과세 라인 금액 비율로 나눈 값입니다.
+  CREATE TABLE IF NOT EXISTS expense_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expense_id INTEGER NOT NULL,
+    line_no INTEGER DEFAULT 0,
+    description TEXT DEFAULT '',
+    qty REAL DEFAULT 1,
+    unit_price REAL DEFAULT 0,
+    amount REAL DEFAULT 0,
+    taxable INTEGER DEFAULT 1,
+    hst REAL DEFAULT 0,
+    FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
   );
 
   CREATE INDEX IF NOT EXISTS idx_po_date ON purchase_orders(order_date);
@@ -175,7 +196,11 @@ function initSchema(db) {
   CREATE INDEX IF NOT EXISTS idx_mat_name ON materials(name);
   CREATE INDEX IF NOT EXISTS idx_paylog_po ON payment_log(po_id);
   CREATE INDEX IF NOT EXISTS idx_cat_name ON catalog(name);
+  CREATE INDEX IF NOT EXISTS idx_expitems_exp ON expense_items(expense_id);
   `);
+
+  // v4.12.0: 영수증 품목 라인 (이미 만들어진 DB용)
+  addColumnIfMissing(db, 'expense_drafts', 'items_json', "TEXT DEFAULT ''");
 }
 
-module.exports = { initSchema };
+module.exports = { initSchema, addColumnIfMissing };

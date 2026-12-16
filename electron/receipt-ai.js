@@ -38,8 +38,48 @@ function snapRate(rate) {
   return round2(rate);
 }
 
+// ---------- 품목 라인 ----------
+// 캐나다 영수증은 과세 품목 금액 옆에 H, HST, T 같은 표시를 붙이는 경우가 많습니다.
+const TAX_MARK = /(?:\s|\d)(H|HST|T|HC|HT|GST|PST)\s*$/i;
+
+// Azure Items 배열을 품목 라인으로 바꿉니다. 반환: [{ description, qty, unitPrice, amount, taxable }]
+function parseItems(itemsField, hasTax) {
+  const arr = itemsField && Array.isArray(itemsField.valueArray) ? itemsField.valueArray : [];
+  const items = [];
+  for (const it of arr) {
+    const o = (it && it.valueObject) || {};
+    const description = fieldString(o.Description || o.Name) || fieldString(it);
+    let qty = fieldNumber(o.Quantity);
+    const unitPrice = fieldNumber(o.Price);
+    let amount = fieldNumber(o.TotalPrice);
+    if (amount == null && unitPrice != null) amount = unitPrice * (qty || 1);
+    if (amount == null) continue; // 금액이 없는 줄은 건너뜁니다.
+    if (!qty) qty = 1;
+    items.push({ description: description.slice(0, 200), qty: round2(qty), unitPrice: round2(unitPrice != null ? unitPrice : amount / qty), amount: round2(amount), mark: TAX_MARK.test(String(it.content || '')) });
+  }
+  // 과세 표시가 하나라도 있으면 표시된 줄만 과세로, 없으면 세금이 있는 영수증의 모든 줄을 과세로 봅니다.
+  const anyMark = items.some(i => i.mark);
+  return items.map(({ mark, ...i }) => ({ ...i, taxable: hasTax ? (anyMark ? mark : true) : false }));
+}
+
+// 영수증 HST 총액을 과세 라인의 금액 비율로 나눕니다. 반올림 차이는 마지막 과세 라인에 더해 합계를 맞춥니다.
+// 반환: 각 라인에 hst가 붙은 새 배열
+function allocateTax(items, totalTax) {
+  totalTax = round2(totalTax);
+  const out = items.map(i => ({ ...i, hst: 0 }));
+  const taxable = out.filter(i => i.taxable && i.amount > 0);
+  const base = taxable.reduce((s, i) => s + i.amount, 0);
+  if (!(totalTax > 0) || !(base > 0)) return out;
+  let used = 0;
+  taxable.forEach((i, idx) => {
+    if (idx === taxable.length - 1) i.hst = round2(totalTax - used);
+    else { i.hst = round2(totalTax * i.amount / base); used = round2(used + i.hst); }
+  });
+  return out;
+}
+
 // Azure 분석 결과(JSON)를 Expense 입력값으로 바꿉니다.
-// 반환: { merchant, date, subtotal, tax, total, hstRate, confidence, warnings[] }
+// 반환: { merchant, date, subtotal, tax, total, hstRate, items[], confidence, warnings[] }
 function parseReceiptResult(result, fallbackDate) {
   const doc = result && result.analyzeResult && result.analyzeResult.documents && result.analyzeResult.documents[0];
   if (!doc) throw new Error('영수증 내용을 찾지 못했습니다. 영수증이 잘 보이도록 다시 찍어 주세요.');
@@ -65,11 +105,18 @@ function parseReceiptResult(result, fallbackDate) {
   if (!merchant) warnings.push('상호를 찾지 못했습니다.');
   if (!date) { date = fallbackDate || ''; warnings.push('날짜를 찾지 못해 오늘 날짜를 넣었습니다.'); }
 
-  const hstRate = subtotal > 0 && tax > 0 ? snapRate(tax / subtotal * 100) : 0;
+  const items = parseItems(f.Items, tax > 0);
+  // 세율은 과세 라인 합계 기준으로 계산합니다. (면세 식료품이 섞인 영수증에서 13%가 6%처럼 보이지 않도록)
+  const taxableBase = items.length ? items.filter(i => i.taxable).reduce((s, i) => s + i.amount, 0) : subtotal;
+  const hstRate = taxableBase > 0 && tax > 0 ? snapRate(tax / taxableBase * 100) : 0;
+  if (items.length) {
+    const lineSum = round2(items.reduce((s, i) => s + i.amount, 0));
+    if (Math.abs(lineSum - subtotal) > 0.05) warnings.push(`품목 라인 합계(${lineSum.toFixed(2)})가 세전 금액(${round2(subtotal).toFixed(2)})과 다릅니다. 빠진 줄이나 할인 줄이 있는지 확인해 주세요.`);
+  }
   return {
     merchant, date,
     subtotal: round2(subtotal), tax: round2(tax), total: round2(total != null ? total : subtotal + tax),
-    hstRate, confidence: typeof doc.confidence === 'number' ? doc.confidence : null, warnings
+    hstRate, items, confidence: typeof doc.confidence === 'number' ? doc.confidence : null, warnings
   };
 }
 
@@ -116,4 +163,4 @@ async function analyzeReceipt(fetchImpl, endpoint, key, buffer, opts = {}) {
   throw new Error('Azure 응답 시간이 초과되었습니다.');
 }
 
-module.exports = { API_VERSION, FREE_MONTHLY_LIMIT, MAX_UPLOAD_BYTES, normalizeEndpoint, parseReceiptResult, snapRate, testConnection, analyzeReceipt };
+module.exports = { API_VERSION, FREE_MONTHLY_LIMIT, MAX_UPLOAD_BYTES, normalizeEndpoint, parseReceiptResult, parseItems, allocateTax, snapRate, testConnection, analyzeReceipt };

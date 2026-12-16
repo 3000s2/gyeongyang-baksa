@@ -1,4 +1,4 @@
-// 나만의 경영박사 v4.10
+// 나만의 경영박사 v4.12
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
 const fC=n=>'$'+Number(n||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2})+' CAD';
 const fN=n=>Number(n||0).toLocaleString();
@@ -15,23 +15,56 @@ const ACT_PO="payment_status!='Cancelled' AND COALESCE(order_status,'') NOT IN (
 const ACT_PO_A="po.payment_status!='Cancelled' AND COALESCE(po.order_status,'') NOT IN ('canceled','cancelled','rejected','missed')";
 
 // ---- Auto-Update UI ----
-if(window.api?.onUpdateAvailable){
-  window.api.onUpdateAvailable((info)=>{
-    let bar=document.getElementById('updateBar');
-    if(!bar){
-      bar=document.createElement('div');bar.id='updateBar';
-      bar.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;background:#2980B9;color:#fff;padding:10px 20px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:0.9em;box-shadow:0 2px 8px rgba(0,0,0,0.2)';
-      document.body.appendChild(bar);
-      document.body.style.paddingTop='44px';
+// 화면 맨 위 알림 띠. main 프로세스가 보내는 update-status 상태에 따라 내용을 바꿉니다.
+let _updDismissed='';   // '나중에'를 누른 버전 (자동 확인 때 같은 버전은 다시 띄우지 않음)
+let _updVersion='';
+function updBar(html,bg){
+  let bar=document.getElementById('updateBar');
+  if(!bar){
+    bar=document.createElement('div');bar.id='updateBar';
+    bar.style.cssText='position:fixed;top:0;left:0;right:0;z-index:999999;color:#fff;padding:9px 20px;display:flex;align-items:center;justify-content:center;gap:10px;font-size:0.9em;box-shadow:0 2px 8px rgba(0,0,0,0.2)';
+    document.body.appendChild(bar);
+    document.body.style.paddingTop='44px';
+  }
+  bar.style.background=bg||'#2980B9';
+  bar.innerHTML=html;
+}
+function updClose(){const b=document.getElementById('updateBar');if(b)b.remove();document.body.style.paddingTop='0';}
+function updToast(html,bg,ms){updBar(html,bg);setTimeout(updClose,ms||3500);}
+const updBtn=(label,onclick,primary)=>`<button onclick="${onclick}" style="background:${primary?'#fff':'transparent'};color:${primary?'#2980B9':'#fff'};border:${primary?'none':'1px solid rgba(255,255,255,.6)'};padding:5px 14px;border-radius:4px;cursor:pointer;font-weight:${primary?'bold':'normal'}">${label}</button>`;
+const fMB=b=>(b/1048576).toFixed(1)+'MB';
+
+window.updLater=()=>{_updDismissed=_updVersion;updClose();};
+window.updDownload=()=>{window.api.updateDownload();};
+window.updCheckNow=()=>{window.api.updateCheck();};
+window.updNotes=()=>{window.api.updateOpenNotes(_updVersion);};
+
+if(window.api?.onUpdateStatus){
+  window.api.onUpdateStatus(p=>{
+    switch(p.state){
+      case 'checking':
+        updBar('🔍 업데이트를 확인하는 중...','#7F8C8D');break;
+      case 'available':
+        _updVersion=p.version||'';
+        if(!p.manual&&_updDismissed&&_updDismissed===_updVersion)return;
+        updBar(`🔄 새 버전 <strong>v${esc(p.version)}</strong>이 있습니다. (현재 v${esc(window._appVersion||'')}) ${updBtn('업데이트','updDownload()',true)} ${updBtn('변경 내용','updNotes()')} ${updBtn('나중에','updLater()')}`);
+        break;
+      case 'downloading':{
+        const pct=Math.max(0,Math.min(100,p.percent||0));
+        const size=p.total?` (${fMB(p.transferred||0)} / ${fMB(p.total)})`:'';
+        updBar(`⬇️ 업데이트 다운로드 중 ${pct}%${size} <span style="display:inline-block;width:160px;height:8px;background:rgba(255,255,255,.3);border-radius:4px;overflow:hidden"><span style="display:block;height:100%;width:${pct}%;background:#fff"></span></span>`);
+        break;}
+      case 'downloaded':
+        updBar(`✅ 업데이트 준비 완료${p.version?` (v${esc(p.version)})`:''}. ${updBtn('지금 재시작해서 설치','window.api.updateInstall()',true)} ${updBtn('나중에','updClose()')} <span style="font-size:.85em;opacity:.9">앱을 닫으면 자동으로 설치됩니다</span>`,'#27AE60');
+        break;
+      case 'latest':
+        updToast(`✅ 최신 버전입니다 (v${esc(p.version)})`,'#27AE60');break;
+      case 'dev':
+        updToast(`ℹ️ 개발 모드(npm start)에서는 업데이트를 확인할 수 없습니다. 설치한 앱에서 확인하세요. (v${esc(p.version)})`,'#7F8C8D',5000);break;
+      case 'error':
+        updBar(`⚠️ ${p.duringDownload?'업데이트 다운로드에 실패했습니다':'업데이트를 확인하지 못했습니다'}. 인터넷 연결을 확인하세요. ${updBtn('다시 시도',p.duringDownload?'updDownload()':'updCheckNow()',true)} ${updBtn('닫기','updClose()')}`,'#C0392B');
+        break;
     }
-    bar.innerHTML=`🔄 새 버전 <strong>v${esc(info.version)}</strong>이 있습니다. <button onclick="window.api.updateDownload();this.parentElement.querySelector('.ub').style.display='inline-block';this.disabled=true;this.textContent='다운로드 중...'" style="background:#fff;color:#2980B9;border:none;padding:5px 14px;border-radius:4px;cursor:pointer;font-weight:bold">업데이트</button> <button onclick="this.parentElement.remove();document.body.style.paddingTop='0'" style="background:transparent;color:#fff;border:1px solid rgba(255,255,255,0.5);padding:5px 10px;border-radius:4px;cursor:pointer">나중에</button> <span class="ub" style="display:none;margin-left:8px"><span id="updatePct">0</span>%</span>`;
-  });
-  window.api.onUpdateProgress((info)=>{
-    const el=document.getElementById('updatePct');if(el)el.textContent=info.percent;
-  });
-  window.api.onUpdateDownloaded(()=>{
-    const bar=document.getElementById('updateBar');
-    if(bar) bar.innerHTML=`✅ 다운로드 완료! <button onclick="window.api.updateInstall()" style="background:#fff;color:#27AE60;border:none;padding:5px 14px;border-radius:4px;cursor:pointer;font-weight:bold">지금 재시작</button> <span style="font-size:.85em">앱을 닫으면 자동 설치됩니다</span>`;
   });
 }
 
@@ -52,6 +85,7 @@ if(window.api?.onMenuAction){
           <h4>💰 거래처 리포트</h4><p>특정 고객의 구매 패턴, 월별 추이 분석.</p>
           <h4>📊 세금 보고서</h4><p>T2125 기반 세금 보고 자료 생성. Excel 내보내기 가능.</p>
           <h4>🚚 배달 최적화</h4><p>Google Maps 기반 배달 경로 최적화. Settings에서 API Key 설정 필요.</p>
+          <h4>🔄 업데이트</h4><p>새 버전이 나오면 화면 맨 위에 알림이 뜹니다. [업데이트]를 누르면 내려받고, [지금 재시작해서 설치]를 누르면 설치됩니다. 직접 확인하려면 도움말 메뉴의 '업데이트 확인'이나 왼쪽 아래 버전 표시를 누르세요.</p>
           <h4>💾 백업 / 복원</h4><p>수동 백업 및 복원. 자동 백업은 30분마다 이 컴퓨터에 저장됩니다. DB 저장 위치(OneDrive 등)도 이 화면에서 바꿀 수 있습니다.</p>
         </div>
         <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()">닫기</button></div>`, 'modal-lg');
@@ -1054,10 +1088,11 @@ async function renderAiDrafts(){
   const r=await api.aiDraftsList();
   if(!r.ok){el.innerHTML=`<div class="info-box err">${esc(r.error)}</div>`;return;}
   if(!r.drafts.length){el.innerHTML='<p style="color:var(--text-muted);text-align:center;padding:16px">확인 대기 중인 영수증이 없습니다.</p>';return;}
+  for(const d of r.drafts){let it=[];try{it=JSON.parse(d.items_json||'[]')||[];}catch(e){}_aiItems[d.id]=it;}
   el.innerHTML=r.drafts.map(d=>`<div class="card ai-card" style="margin-bottom:10px;display:flex;gap:12px;align-items:flex-start" id="aiCard${d.id}">
     <div style="width:120px;flex-shrink:0;text-align:center">${d.thumb?`<img src="${esc(d.thumb)}" style="max-width:120px;max-height:160px;border-radius:6px;cursor:pointer" onclick="api.aiDraftOpen(${d.id})">`:`<button class="btn gray" onclick="api.aiDraftOpen(${d.id})">원본 보기</button>`}
       <div style="font-size:.75em;color:var(--text-muted);word-break:break-all;margin-top:4px">${esc(d.source_name)}</div></div>
-    <div style="flex:1">
+    <div style="flex:1;min-width:0">
       ${d.error?`<div class="info-box err" style="font-size:.85em">❌ ${esc(d.error)}<br>직접 입력해서 저장할 수 있습니다.</div>`:''}
       ${d.warnings?`<div class="info-box warn" style="font-size:.85em">⚠️ ${esc(d.warnings).replace(/\n/g,'<br>⚠️ ')}</div>`:''}
       <div class="fg-row">
@@ -1065,20 +1100,73 @@ async function renderAiDrafts(){
         <div class="fg"><label>Date *</label><input type="date" id="aiDt${d.id}" value="${esc(d.date)}"></div>
       </div>
       <div class="fg-row">
-        <div class="fg"><label>Amount (before tax)</label><input type="number" step="0.01" id="aiA${d.id}" value="${d.subtotal}" oninput="aiRecalc(${d.id})"></div>
+        <div class="fg"><label>Amount (before tax)</label><input type="number" step="0.01" id="aiA${d.id}" value="${d.subtotal}" oninput="aiItemsRender(${d.id})"></div>
         <div class="fg"><label>HST %</label><input type="number" step="0.01" id="aiR${d.id}" value="${d.hst_rate}" oninput="aiRecalc(${d.id})"></div>
-        <div class="fg"><label>HST ($)</label><input type="number" step="0.01" id="aiT${d.id}" value="${d.tax}"></div>
+        <div class="fg"><label>HST ($)</label><input type="number" step="0.01" id="aiT${d.id}" value="${d.tax}" oninput="aiItemsRender(${d.id})"></div>
       </div>
+      <div class="fg"><label>품목 라인 <span style="font-weight:normal;color:var(--text-muted);font-size:.85em">(HST 과세 체크된 줄에 영수증 HST를 금액 비율로 나눕니다)</span></label><div id="aiIt${d.id}"></div></div>
       <div class="fg"><label>Note</label><input id="aiNo${d.id}" value="${esc(d.merchant?'가맹점: '+d.merchant:'')}"></div>
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center">
         <span style="font-size:.85em;color:var(--text-muted)">영수증 합계: <strong>${fC(d.total)}</strong></span>
         <span><button class="btn gray" onclick="aiDiscard(${d.id})">제외</button> <button class="btn green" onclick="aiSave(${d.id})">저장</button></span>
       </div>
     </div></div>`).join('');
+  r.drafts.forEach(d=>aiItemsRender(d.id));
 }
-window.aiRecalc=id=>{const a=parseFloat($('#aiA'+id).value)||0,r=parseFloat($('#aiR'+id).value)||0;$('#aiT'+id).value=(Math.round(a*r)/100).toFixed(2);};
+// HST %를 바꾸면 HST 금액을 다시 계산합니다. 품목이 있으면 과세 라인 합계에만 세율을 적용합니다.
+window.aiRecalc=id=>{
+  const a=parseFloat($('#aiA'+id).value)||0,r=parseFloat($('#aiR'+id).value)||0;
+  const items=_aiItems[id]||[];const tb=items.filter(i=>i.taxable).reduce((s,i)=>s+(Number(i.amount)||0),0);
+  const base=items.length?tb:a;
+  $('#aiT'+id).value=(Math.round(base*r)/100).toFixed(2);aiItemsRender(id);
+};
+
+// ---- 품목 라인 (영수증 1건 + 품목 상세) ----
+const _aiItems={};
+const r2=n=>Math.round((Number(n)||0)*100)/100;
+// electron/receipt-ai.js의 allocateTax와 같은 규칙입니다. (저장할 때 main에서 다시 계산합니다)
+function aiAllocate(items,tax){
+  tax=r2(tax);const out=items.map(i=>({...i,hst:0}));
+  const tx=out.filter(i=>i.taxable&&i.amount>0);const base=tx.reduce((s,i)=>s+i.amount,0);
+  if(!(tax>0)||!(base>0))return out;
+  let used=0;tx.forEach((i,k)=>{if(k===tx.length-1)i.hst=r2(tax-used);else{i.hst=r2(tax*i.amount/base);used=r2(used+i.hst);}});
+  return out;
+}
+window.aiItemsRender=id=>{
+  const box=$('#aiIt'+id);if(!box)return;
+  const items=_aiItems[id]||[];
+  const tax=parseFloat($('#aiT'+id)?.value)||0,sub=parseFloat($('#aiA'+id)?.value)||0;
+  const al=aiAllocate(items,tax);
+  const sum=r2(items.reduce((s,i)=>s+(Number(i.amount)||0),0));
+  const diff=r2(sum-sub);
+  box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:60px">수량</th><th style="width:90px">금액</th><th style="width:60px;text-align:center">HST 과세</th><th style="width:70px">HST</th><th style="width:32px"></th></tr>
+    ${items.length===0?'<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">인식된 품목이 없습니다. 필요하면 줄을 추가하세요.</td></tr>':''}
+    ${items.map((it,k)=>`<tr>
+      <td>${k+1}</td>
+      <td><input value="${esc(it.description)}" oninput="aiItemSet(${id},${k},'description',this.value)" style="padding:4px"></td>
+      <td><input type="number" step="0.01" value="${it.qty}" oninput="aiItemSet(${id},${k},'qty',this.value)" style="padding:4px"></td>
+      <td><input type="number" step="0.01" value="${it.amount}" oninput="aiItemSet(${id},${k},'amount',this.value,true)" style="padding:4px"></td>
+      <td style="text-align:center"><input type="checkbox" ${it.taxable?'checked':''} onchange="aiItemSet(${id},${k},'taxable',this.checked,true)" style="width:auto"></td>
+      <td>${al[k].hst?fC(al[k].hst):'—'}</td>
+      <td><button class="act-btn del" onclick="aiItemDel(${id},${k})" title="줄 삭제">✕</button></td>
+    </tr>`).join('')}</table></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:.85em">
+      <span>라인 합계 <strong>${fC(sum)}</strong>${items.length&&Math.abs(diff)>0.005?` · 세전 금액과 <span class="text-red">${fC(diff)}</span> 차이 <button class="act-btn" onclick="aiUseLineSum(${id})">세전 금액을 라인 합계로</button>`:''}</span>
+      <button class="act-btn" onclick="aiItemAdd(${id})">+ 줄 추가</button>
+    </div>`;
+};
+window.aiItemSet=(id,k,f,v,rerender)=>{
+  const it=(_aiItems[id]||[])[k];if(!it)return;
+  if(f==='taxable')it.taxable=!!v;else if(f==='description')it.description=v;else it[f]=r2(v);
+  if(f==='qty'&&it.qty)it.unitPrice=r2(it.amount/it.qty);
+  if(f==='amount'&&it.qty)it.unitPrice=r2(it.amount/it.qty);
+  if(rerender)aiItemsRender(id);
+};
+window.aiItemAdd=id=>{(_aiItems[id]=_aiItems[id]||[]).push({description:'',qty:1,unitPrice:0,amount:0,taxable:(parseFloat($('#aiT'+id)?.value)||0)>0});aiItemsRender(id);};
+window.aiItemDel=(id,k)=>{(_aiItems[id]||[]).splice(k,1);aiItemsRender(id);};
+window.aiUseLineSum=id=>{const sum=r2((_aiItems[id]||[]).reduce((s,i)=>s+(Number(i.amount)||0),0));$('#aiA'+id).value=sum.toFixed(2);aiItemsRender(id);};
 window.aiSave=async(id)=>{
-  const r=await api.aiDraftSave(id,{name:$('#aiN'+id).value,date:$('#aiDt'+id).value,amount:$('#aiA'+id).value,hstRate:$('#aiR'+id).value,tax:$('#aiT'+id).value,note:$('#aiNo'+id).value});
+  const r=await api.aiDraftSave(id,{name:$('#aiN'+id).value,date:$('#aiDt'+id).value,amount:$('#aiA'+id).value,hstRate:$('#aiR'+id).value,tax:$('#aiT'+id).value,note:$('#aiNo'+id).value,items:_aiItems[id]||[]});
   if(!r.ok){showInlineErr(esc(r.error));return;}
   const c=$('#aiCard'+id);if(c)c.remove();
   if(!document.querySelector('.ai-card'))renderAiDrafts();
@@ -1099,14 +1187,14 @@ window.refreshExp=async(pg)=>{_expPg=pg||1;showLoading('#expT');
   const tot=(await api.query(`SELECT COUNT(*) as c FROM expenses e WHERE ${w}`,p)).data[0]?.c||0;
   const sm=(await api.query(`SELECT COALESCE(SUM(e.amount),0) as t FROM expenses e WHERE ${w}`,p)).data[0];
   const off=(_expPg-1)*PG;
-  const exps=(await api.query(`SELECT e.* FROM expenses e WHERE ${w} ORDER BY e.date DESC,e.id DESC LIMIT ${PG} OFFSET ${off}`,p)).data;
+  const exps=(await api.query(`SELECT e.*,(SELECT COUNT(*) FROM expense_items i WHERE i.expense_id=e.id) AS item_cnt FROM expenses e WHERE ${w} ORDER BY e.date DESC,e.id DESC LIMIT ${PG} OFFSET ${off}`,p)).data;
 
   $('#expT').innerHTML=`<div class="summary-row"><div class="summary-item"><div class="label">Total Expenses (before tax)</div><div class="value text-red">${fC(sm.t)}</div></div><div class="summary-item"><div class="label">Records</div><div class="value">${fN(tot)}</div></div></div>
     <table><tr><th>Date</th><th>Expense Name</th><th>Amount</th><th>HST</th><th>Total</th><th>Note</th><th>Receipt</th><th>Actions</th></tr>
     ${exps.length===0?'<tr><td colspan="8" style="text-align:center;color:var(--text-muted)">No expenses</td></tr>':''}
     ${exps.map(e=>`<tr>
       <td>${esc(e.date)}</td>
-      <td class="text-bold">${esc(e.name)}</td>
+      <td class="text-bold">${esc(e.name)}${e.item_cnt?` <button class="act-btn" onclick="viewExpItems(${e.id})" title="영수증 품목 보기">📋 ${e.item_cnt}</button>`:''}</td>
       <td class="text-red">${fC(e.amount)}</td>
       <td>${(e.tax_hst||0)>0?fC(e.tax_hst):'—'}</td>
       <td class="text-red text-bold">${fC(e.amount+(e.tax_hst||0))}</td>
@@ -1116,10 +1204,22 @@ window.refreshExp=async(pg)=>{_expPg=pg||1;showLoading('#expT');
     </tr>`).join('')}</table>${renderPager(tot,_expPg,'refreshExp')}`;
 };
 
+window.viewExpItems=async(id)=>{
+  const e=(await api.query("SELECT * FROM expenses WHERE id=?",[id])).data[0];if(!e)return;
+  const r=await api.getExpenseItems(id);const items=r.ok?r.items:[];
+  const sum=items.reduce((s,i)=>s+i.amount,0),hst=items.reduce((s,i)=>s+i.hst,0);
+  openM(`<h3>📋 영수증 품목 — ${esc(e.name)} (${esc(e.date)})</h3>
+    <table><tr><th>#</th><th>품목</th><th>수량</th><th>단가</th><th>금액</th><th>HST 과세</th><th>HST</th><th>합계</th></tr>
+    ${items.map(i=>`<tr><td>${i.line_no}</td><td>${esc(i.description)}</td><td>${fN(i.qty)}</td><td>${fC(i.unit_price)}</td><td>${fC(i.amount)}</td><td style="text-align:center">${i.taxable?'✔':'—'}</td><td>${i.hst?fC(i.hst):'—'}</td><td class="text-bold">${fC(i.amount+i.hst)}</td></tr>`).join('')}
+    <tr style="font-weight:bold;background:var(--bg-light,#f5f5f5)"><td></td><td>합계</td><td></td><td></td><td>${fC(sum)}</td><td></td><td>${fC(hst)}</td><td>${fC(sum+hst)}</td></tr></table>
+    ${Math.abs(sum-e.amount)>0.005?`<div class="info-box warn" style="font-size:.85em;margin-top:8px">품목 합계(${fC(sum)})와 Expense 금액(${fC(e.amount)})이 다릅니다. 영수증의 할인이나 빠진 줄 때문일 수 있습니다.</div>`:''}
+    <div style="text-align:right;margin-top:14px"><button class="btn gray" onclick="closeM()">닫기</button></div>`,'modal-lg');
+};
+
 window.openReceipt=async(rel)=>{const r=await api.openReceipt(rel);if(!r.ok)alert(r.error);};
 
 window.addExpense=async()=>{
-  _expReceipts=[];
+  _expReceipts=[];_expHstFixed=null;
   const ci=(await api.query("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{};
   openM(`<h3>Add Expense</h3>
     <div class="fg"><label>Expense Name *</label><input id="expN"></div>
@@ -1156,13 +1256,16 @@ window.uploadExpReceipt=async()=>{
   }
 };
 
-window.calcExpTotal=()=>{
+// 수정 화면에서는 저장된 HST 금액(영수증 기준)을 그대로 유지하고, 금액이나 세율을 바꿀 때만 다시 계산합니다.
+let _expHstFixed=null;
+window.calcExpTotal=(userChanged)=>{
+  if(userChanged)_expHstFixed=null;
   const amt=parseFloat($('#expA')?.value)||0;
   const hstR=parseFloat($('#expHST')?.value)||0;
-  const hstAmt=amt*hstR/100;
+  const hstAmt=_expHstFixed!=null?_expHstFixed:amt*hstR/100;
   const total=amt+hstAmt;
   const el=$('#expTotalArea');
-  if(el)el.innerHTML=`<div class="sale-items-total" style="margin-bottom:8px">Amount: ${fC(amt)}${hstR>0?` + HST ${hstR}%: ${fC(hstAmt)}`:''} = <strong>Total: ${fC(total)}</strong></div>`;
+  if(el)el.innerHTML=`<div class="sale-items-total" style="margin-bottom:8px">Amount: ${fC(amt)}${hstAmt>0?` + HST${_expHstFixed!=null?' (저장된 금액)':` ${hstR}%`}: ${fC(hstAmt)}`:''} = <strong>Total: ${fC(total)}</strong></div>`;
 };
 
 window.saveExpense=async()=>{
@@ -1179,18 +1282,21 @@ window.saveExpense=async()=>{
 
 window.editExpense=async(id)=>{
   const e=(await api.query("SELECT * FROM expenses WHERE id=?",[id])).data[0];
+  _expHstFixed=e.tax_hst||0;
+  const itemCnt=(await api.query("SELECT COUNT(*) c FROM expense_items WHERE expense_id=?",[id])).data[0]?.c||0;
   _expReceipts=e.receipt_path?e.receipt_path.split('|').filter(p=>p).map(p=>({path:p,filename:p.split(/[\\/]/).pop()})):[];
   const displayNames=_expReceipts.map(f=>f.filename).join(', ');
   openM(`<h3>Edit Expense</h3>
     <div class="fg"><label>Expense Name *</label><input id="expN" value="${esc(e.name)}"></div>
-    <div class="fg"><label>Amount ($) * (before tax)</label><input type="number" id="expA" value="${e.amount}" step="0.01" oninput="calcExpTotal()"></div>
+    <div class="fg"><label>Amount ($) * (before tax)</label><input type="number" id="expA" value="${e.amount}" step="0.01" oninput="calcExpTotal(true)"></div>
     <div class="fg"><label>Date *</label><input type="date" id="expD" value="${esc(e.date)}"></div>
     <div class="fg-row">
       <div class="fg"><label>GST (%)</label><input type="number" id="expGST" value="${e.tax_gst_rate||0}" step="0.01" min="0"></div>
       <div class="fg"><label>PST (%)</label><input type="number" id="expPST" value="${e.tax_pst_rate||0}" step="0.01" min="0"></div>
-      <div class="fg"><label>HST (%) — applied</label><input type="number" id="expHST" value="${e.tax_hst_rate||0}" step="0.01" min="0" oninput="calcExpTotal()"></div>
+      <div class="fg"><label>HST (%) — applied</label><input type="number" id="expHST" value="${e.tax_hst_rate||0}" step="0.01" min="0" oninput="calcExpTotal(true)"></div>
     </div>
     <div id="expTotalArea"></div>
+    ${itemCnt?`<div class="info-box" style="font-size:.85em">📋 영수증 품목 ${itemCnt}줄이 연결되어 있습니다. 금액이나 HST %를 바꾸지 않으면 저장된 HST 금액을 그대로 유지합니다. <button class="act-btn" onclick="viewExpItems(${id})">품목 보기</button></div>`:''}
     <div class="fg"><label>Note</label><input id="expNote" value="${esc(e.note)}"></div>
     <div class="fg"><label>Receipts (${_expReceipts.length})</label>
       <div style="display:flex;gap:8px;align-items:center">
@@ -1209,7 +1315,8 @@ window.updateExpense=async(id)=>{
   const gstR=parseFloat($('#expGST')?.value)||0;
   const pstR=parseFloat($('#expPST')?.value)||0;
   const hstR=parseFloat($('#expHST')?.value)||0;
-  const hstAmt=amt*hstR/100;
+  const hstAmt=_expHstFixed!=null?_expHstFixed:Math.round(amt*hstR)/100;
+  _expHstFixed=null;
   await api.run("UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=? WHERE id=?",
     [$('#expN').value.trim(),amt,$('#expD').value,$('#expNote').value,$('#expReceiptPath').value||'',0,0,hstAmt,gstR,pstR,hstR,id]);
   closeM();refreshExp(1);
@@ -1867,6 +1974,12 @@ load('dash');
 if(window.api?.getAppVersion){
   window.api.getAppVersion().then(r=>{
     const el=document.getElementById('appVer');
-    if(el&&r.version) el.textContent=`v${r.version} | 나만의 경영박사`;
+    if(r.version)window._appVersion=r.version;
+    if(el&&r.version){
+      el.textContent=`v${r.version} | 나만의 경영박사`;
+      // 버전 표시를 누르면 업데이트를 확인합니다.
+      el.title='클릭하면 업데이트를 확인합니다';el.style.cursor='pointer';
+      el.onclick=()=>window.api.updateCheck&&window.api.updateCheck();
+    }
   });
 }

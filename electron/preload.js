@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('api', {
   aiDraftSave: (id, data) => ipcRenderer.invoke('ai-draft-save', id, data),
   aiDraftDiscard: (id) => ipcRenderer.invoke('ai-draft-discard', id),
   aiDraftOpen: (id) => ipcRenderer.invoke('ai-draft-open', id),
+  getExpenseItems: (expenseId) => ipcRenderer.invoke('expense-items', expenseId),
   onAiProgress: (callback) => ipcRenderer.on('ai-progress', (e, p) => callback(p)),
   generateInvoice: (html) => ipcRenderer.invoke('generate-invoice-pdf', html),
   exportTaxXlsx: (data) => ipcRenderer.invoke('export-tax-xlsx', data),
@@ -35,9 +36,9 @@ contextBridge.exposeInMainWorld('api', {
   gmapDirections: (origin, destination, waypoints) => ipcRenderer.invoke('gmap-directions', origin, destination, waypoints),
   updateDownload: () => ipcRenderer.invoke('update-download'),
   updateInstall: () => ipcRenderer.invoke('update-install'),
+  updateCheck: () => ipcRenderer.invoke('update-check'),
+  updateOpenNotes: (version) => ipcRenderer.invoke('update-open-notes', version),
+  onUpdateStatus: (callback) => ipcRenderer.on('update-status', (e, p) => callback(p)),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
-  onUpdateAvailable: (callback) => ipcRenderer.on('update-available', (e, info) => callback(info)),
-  onUpdateProgress: (callback) => ipcRenderer.on('update-progress', (e, info) => callback(info)),
-  onUpdateDownloaded: (callback) => ipcRenderer.on('update-downloaded', () => callback()),
   onMenuAction: (callback) => ipcRenderer.on('menu-action', (e, action) => callback(action))
 });

@@ -1,12 +1,12 @@
 {
   "name": "gyeongyang-baksa",
-  "version": "4.10.0",
+  "version": "4.12.0",
   "description": "나만의 경영박사 — Business Management App",
   "author": "3000s2",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node tests/test.js",
+    "test": "node scripts/run-tests.js",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
@@ -14,7 +14,8 @@
     "dist": "electron-builder --win --publish always",
     "postinstall": "electron-builder install-app-deps",
     "version:patch": "node scripts/bump-version.js patch",
-    "version:minor": "node scripts/bump-version.js minor"
+    "version:minor": "node scripts/bump-version.js minor",
+    "test:node": "node scripts/run-tests.js --node"
   },
   "dependencies": {
     "better-sqlite3": "^11.0.0",

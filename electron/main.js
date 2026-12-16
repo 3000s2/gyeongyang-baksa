@@ -260,6 +260,7 @@ app.whenReady().then(async () => {
     {
       label: '도움말 (Help)',
       submenu: [
+        { label: '🔄 업데이트 확인', click: () => checkForUpdates(true) },
         {
           label: '📖 사용 가이드',
           click: () => { win.webContents.send('menu-action', 'guide'); }
@@ -306,33 +307,36 @@ app.whenReady().then(async () => {
   setInterval(autoBackup, 30 * 60 * 1000);
 
   // ---- Auto-Updater ----
+  // GitHub Release(공개된 것)에 새 버전이 있으면 화면 위쪽에 알림을 띄웁니다.
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('update-available', (info) => {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('update-available', { version: info.version, releaseNotes: info.releaseNotes || '' });
-    }
+    updState = 'available';
+    sendUpdate({ state: 'available', version: info.version, manual: updManual });
   });
-
-  autoUpdater.on('download-progress', (progress) => {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('update-progress', { percent: Math.round(progress.percent) });
-    }
+  autoUpdater.on('update-not-available', (info) => {
+    updState = 'idle';
+    if (updManual) sendUpdate({ state: 'latest', version: app.getVersion() });
   });
-
-  autoUpdater.on('update-downloaded', () => {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('update-downloaded');
-    }
+  autoUpdater.on('download-progress', (p) => {
+    sendUpdate({ state: 'downloading', percent: Math.round(p.percent), transferred: p.transferred, total: p.total });
   });
-
+  autoUpdater.on('update-downloaded', (info) => {
+    updState = 'downloaded';
+    sendUpdate({ state: 'downloaded', version: info.version });
+  });
   autoUpdater.on('error', (err) => {
     console.log('Auto-updater error:', err.message);
+    const wasDownloading = updState === 'downloading';
+    updState = 'idle';
+    // 자동 확인 중 오류(인터넷 없음 등)는 조용히 넘기고, 직접 확인했거나 다운로드 중이었을 때만 알립니다.
+    if (updManual || wasDownloading) sendUpdate({ state: 'error', message: err.message, duringDownload: wasDownloading });
   });
 
-  // Check for updates 5 seconds after launch
-  setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 5000);
+  // 시작 5초 뒤에 한 번, 그 뒤로 4시간마다 확인합니다. (하루 종일 켜 두는 경우 대비)
+  setTimeout(() => checkForUpdates(false), 5000);
+  setInterval(() => checkForUpdates(false), 4 * 60 * 60 * 1000);
 });
 
 // DB query/run
@@ -638,6 +642,8 @@ async function processReceiptFile(src, moveOriginal) {
   const ext = path.extname(src).toLowerCase();
   const buf = fs.readFileSync(src);
   const hash = crypto.createHash('sha1').update(buf).digest('hex');
+  // 예전에 '제외'한 사진을 다시 올리면 새로 인식합니다. (저장했거나 확인 대기 중인 사진만 중복으로 봅니다)
+  db.prepare("DELETE FROM expense_drafts WHERE file_hash=? AND status='discarded'").run(hash);
   if (db.prepare('SELECT id FROM expense_drafts WHERE file_hash=?').get(hash)) {
     if (moveOriginal) { const dup = path.join(docsDir('inbox'), '처리됨'); fs.mkdirSync(dup, { recursive: true }); moveFile(src, uniqueDest(dup, path.basename(src, ext), ext)); }
     return { skipped: 'duplicate' };
@@ -656,8 +662,8 @@ async function processReceiptFile(src, moveOriginal) {
     setSetting(usageKey(), u.count + 1);
     const result = await rai.analyzeReceipt(net.fetch, getSetting('azure_di_endpoint'), getSetting('azure_di_key'), upload);
     const p = rai.parseReceiptResult(result, localDate());
-    db.prepare('UPDATE expense_drafts SET merchant=?,name=?,date=?,subtotal=?,tax=?,total=?,hst_rate=?,warnings=? WHERE id=?')
-      .run(p.merchant, suggestName(p.merchant), p.date, p.subtotal, p.tax, p.total, p.hstRate, p.warnings.join('\n'), draftId);
+    db.prepare('UPDATE expense_drafts SET merchant=?,name=?,date=?,subtotal=?,tax=?,total=?,hst_rate=?,warnings=?,items_json=? WHERE id=?')
+      .run(p.merchant, suggestName(p.merchant), p.date, p.subtotal, p.tax, p.total, p.hstRate, p.warnings.join('\n'), JSON.stringify(p.items || []), draftId);
     return { draftId };
   } catch (err) {
     db.prepare('UPDATE expense_drafts SET error=? WHERE id=?').run(err.message, draftId);
@@ -726,6 +732,10 @@ ipcMain.handle('ai-draft-save', (e, id, d) => svcCall(() => {
   const amount = Math.round((Number(d.amount) || 0) * 100) / 100;
   const rate = Number(d.hstRate) || 0;
   const tax = Math.round((Number(d.tax) || 0) * 100) / 100;
+  // 품목 라인: 화면에서 고친 값을 받아 HST를 과세 라인 비율로 다시 나눕니다. (합계가 영수증 HST와 같아지도록)
+  const lines = rai.allocateTax((Array.isArray(d.items) ? d.items : [])
+    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unitPrice: Number(i.unitPrice) || 0, amount: Math.round((Number(i.amount) || 0) * 100) / 100, taxable: !!i.taxable }))
+    .filter(i => i.description || i.amount), tax);
   const src = resolveInDbDir(dr.file_rel);
   const ext = path.extname(src).toLowerCase();
   const dest = uniqueDest(docsDir('receipts'), `${String(d.date).replace(/-/g, '')}_${safeFilePart(name, 'receipt')}`, ext);
@@ -734,11 +744,18 @@ ipcMain.handle('ai-draft-save', (e, id, d) => svcCall(() => {
   db.transaction(() => {
     expenseId = Number(db.prepare("INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,0,0,?,0,0,?)")
       .run(name, amount, d.date, d.note || '', rel, tax, rate).lastInsertRowid);
+    const insItem = db.prepare('INSERT INTO expense_items (expense_id,line_no,description,qty,unit_price,amount,taxable,hst) VALUES (?,?,?,?,?,?,?,?)');
+    lines.forEach((l, i) => insItem.run(expenseId, i + 1, l.description, l.qty, l.unitPrice, l.amount, l.taxable ? 1 : 0, l.hst));
     db.prepare("UPDATE expense_drafts SET status='saved',expense_id=?,file_rel=? WHERE id=?").run(expenseId, rel, id);
     if (fs.existsSync(src)) moveFile(src, dest); // 파일 이동이 실패하면 트랜잭션 전체가 취소됩니다.
   })();
   return { ok: true, expenseId };
 }));
+
+// Expense의 품목 라인 조회
+ipcMain.handle('expense-items', (e, expenseId) => svcCall(() => ({
+  ok: true, items: db.prepare('SELECT * FROM expense_items WHERE expense_id=? ORDER BY line_no,id').all(expenseId)
+})));
 
 // 초안 제외: 파일은 지우지 않고 받은편지함의 '제외됨' 폴더로 옮깁니다.
 ipcMain.handle('ai-draft-discard', (e, id) => svcCall(() => {
@@ -832,14 +849,40 @@ ipcMain.handle('gmap-directions', async (e, origin, destination, waypoints) => {
   });
 });
 
-// ---- Auto-Update IPC ----
+// ---- Auto-Update ----
+let updState = 'idle';   // idle | checking | available | downloading | downloaded
+let updManual = false;   // 사용자가 직접 '업데이트 확인'을 눌렀는지
+function sendUpdate(payload) { if (win && !win.isDestroyed()) win.webContents.send('update-status', payload); }
+function checkForUpdates(manual) {
+  updManual = !!manual;
+  // npm start로 실행한 개발 모드에서는 업데이트를 확인할 수 없습니다. (설치본에서만 동작)
+  if (!app.isPackaged) { if (manual) sendUpdate({ state: 'dev', version: app.getVersion() }); return; }
+  if (updState === 'downloading' || updState === 'downloaded') {
+    if (manual && updState === 'downloaded') sendUpdate({ state: 'downloaded' });
+    return;
+  }
+  updState = 'checking';
+  if (manual) sendUpdate({ state: 'checking' });
+  autoUpdater.checkForUpdates().catch(() => { /* error 이벤트에서 처리 */ });
+}
+
+ipcMain.handle('update-check', () => { checkForUpdates(true); return { ok: true }; });
 ipcMain.handle('update-download', () => {
-  autoUpdater.downloadUpdate().catch(() => {});
+  if (updState === 'downloading' || updState === 'downloaded') return { ok: true };
+  updState = 'downloading';
+  sendUpdate({ state: 'downloading', percent: 0 });
+  autoUpdater.downloadUpdate().catch(() => { /* error 이벤트에서 처리 */ });
   return { ok: true };
 });
-
 ipcMain.handle('update-install', () => {
-  autoUpdater.quitAndInstall(false, true);
+  // 설치 전에 DB를 닫고 lock을 해제합니다. (will-quit에서도 처리하지만 먼저 정리)
+  try { autoBackup(); } catch (e) { }
+  setTimeout(() => autoUpdater.quitAndInstall(false, true), 300);
+  return { ok: true };
+});
+ipcMain.handle('update-open-notes', (e, version) => {
+  const v = String(version || '').replace(/[^0-9.]/g, '');
+  shell.openExternal(`https://github.com/3000s2/gyeongyang-baksa/releases${v ? '/tag/v' + v : ''}`);
   return { ok: true };
 });
 
