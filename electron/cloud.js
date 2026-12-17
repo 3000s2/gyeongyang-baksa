@@ -222,7 +222,24 @@ async function removeObjects(paths) {
   if (error) throw new Error('사진 삭제 실패: ' + error.message);
 }
 
+// ---------- 서버 함수 (Edge Function) ----------
+// 로그인한 사용자 토큰으로 부릅니다. 함수가 돌려준 { ok, error, ... }를 그대로 돌려줍니다.
+async function invokeFunction(name, body) {
+  if (mode !== 'online') throw new Error('오프라인에서는 사용할 수 없습니다.');
+  const { data, error } = await client().functions.invoke(name, { body });
+  if (!error) return data;
+  let detail = null;
+  try { if (error.context && typeof error.context.json === 'function') detail = await error.context.json(); } catch (_) { }
+  const status = error.context && error.context.status;
+  if (detail && detail.error) return { ok: false, ...detail };
+  if (status === 404) return { ok: false, error: `서버 함수(${name})가 아직 배포되지 않았습니다. 설치 가이드의 'Edge Function 배포'를 확인하세요.` };
+  if (status === 401) return { ok: false, error: '로그인이 만료되었거나 서버 함수의 JWT 확인 설정이 맞지 않습니다. 다시 로그인해 보세요.' };
+  if (isNetworkError(error) || /FunctionsFetchError|Failed to send/i.test(String(error.name || error.message))) return { ok: false, error: '서버 함수에 접속할 수 없습니다. 인터넷 연결을 확인하세요.' };
+  return { ok: false, error: error.message || String(error) };
+}
+
 module.exports = {
+  invokeFunction,
   getDb: () => db, getMode: () => mode, getUser: () => user, state, resume, login, logout, goOffline,
   connectOnline, testConnection, buildConfig, saveConfig, isConfigured, getConfig, exportConfigObject, importConfigObject,
   backupDir, backupFile, setBackupDir, defaultBackupDir,

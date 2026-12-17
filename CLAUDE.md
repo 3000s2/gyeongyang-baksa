@@ -39,3 +39,10 @@
 
 - 수정 후 `npm test`를 실행하고 모두 통과해야 합니다. (`npm test`는 Electron의 Node로, `npm run test:node`는 일반 node로 실행합니다. better-sqlite3가 어느 쪽용으로 빌드되어 있는지에 따라 고릅니다. 테스트는 PGlite로 supabase/setup.sql을 실행해서 검사합니다.)
 - 화면 코드(`src/app.js`)의 함수는 가능하면 테스트에서 소스를 직접 읽어 실행하는 방식으로 검사합니다.
+
+## 서버 함수와 휴대폰 앱
+
+- 영수증 해석 코드는 `electron/receipt-ai.js`와 `supabase/functions/analyze-receipt/index.ts`의 `SHARED PARSE START`~`END` 부분에 똑같이 들어 있습니다. 한쪽을 고치면 다른 쪽에 그대로 복사합니다. (테스트가 같은지 확인)
+- 휴대폰 앱은 `docs/`(GitHub Pages)입니다. 계산 함수는 `docs/core.js`에 두고 테스트에서 직접 불러 검사합니다.
+- `docs/app.js`가 불러오는 supabase-js 버전은 package.json의 버전과 같아야 합니다. (테스트가 확인)
+- 서버 함수는 사용자의 로그인 토큰으로만 DB와 저장소에 접근합니다. secret 키를 쓰지 않습니다.

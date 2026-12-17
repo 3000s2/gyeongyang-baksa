@@ -1,5 +1,5 @@
 /**
- * 나만의 경영박사 v5.0 — Test Suite
+ * 나만의 경영박사 v5.1 — Test Suite
  *
  * Usage:
  *   npm test
@@ -425,10 +425,17 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
   await it('같은 사진(해시)은 초안을 두 번 만들 수 없음', async () => {
     await assertRejects(db.run("INSERT INTO expense_drafts (file_rel,file_hash) VALUES ('z','hash1')"), /duplicate|unique/i);
   });
-  await it('Azure 사용량을 DB 안에서 1씩 올림', async () => {
-    const sql = read('electron/main.js').match(/run\("(INSERT INTO settings \(key,value\) VALUES \(\?, '1'\)[^"]+)"/)[1];
-    await db.run(sql, ['azure_di_usage_2026-12']); await db.run(sql, ['azure_di_usage_2026-12']);
-    assertEqual((await db.one("SELECT value FROM settings WHERE key='azure_di_usage_2026-12'")).value, '2', 'count');
+  await it('Azure 사용량을 DB 함수(bump_ai_usage)로 1씩 올림', async () => {
+    assertEqual((await db.one("SELECT bump_ai_usage('azure_di_usage_2026-12') AS v")).v, 1, 'first');
+    assertEqual((await db.one("SELECT bump_ai_usage(?) AS v", ['azure_di_usage_2026-12'])).v, 2, 'second');
+    assertEqual((await db.one("SELECT value FROM settings WHERE key='azure_di_usage_2026-12'")).value, '2', 'stored');
+    await assertRejects(db.one("SELECT bump_ai_usage('company_name') AS v"), /잘못된 사용량 키/);
+  });
+  await it('설정 SQL을 다시 실행하면 DB에 남은 Azure 키를 지움', async () => {
+    await db.run("INSERT INTO settings (key,value) VALUES ('azure_di_key','secret'),('azure_di_endpoint','https://x')");
+    await pg.exec(CORE_SQL);
+    assertEqual(await count('settings', "key IN ('azure_di_key','azure_di_endpoint')"), 0, 'removed');
+    assertEqual(await count('settings', "key='azure_di_usage_2026-12'"), 1, 'usage kept');
   });
 
   // ----------------------------------------------------------
@@ -468,7 +475,83 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
       } finally { if (saved) globalThis.WebSocket = saved; }
     });
     await it('비밀 키(secret/service_role)는 앱 코드 어디에도 쓰지 않음', () => {
-      for (const f of ['electron/main.js', 'electron/cloud.js', 'electron/preload.js', 'src/app.js']) assert(!/service_role|sb_secret_[A-Za-z0-9]/.test(read(f)), f);
+      for (const f of ['electron/main.js', 'electron/cloud.js', 'electron/preload.js', 'src/app.js', 'docs/app.js', 'docs/core.js', 'supabase/functions/analyze-receipt/index.ts']) assert(!/service_role|sb_secret_[A-Za-z0-9]/.test(read(f)), f);
+    });
+  }
+
+  // ----------------------------------------------------------
+  section('서버 함수(Edge Function)와 휴대폰 앱');
+  {
+    const EDGE = read('supabase/functions/analyze-receipt/index.ts');
+    const RAI = read('electron/receipt-ai.js');
+    const sharedPart = t => { const a = t.indexOf('// ===== SHARED PARSE START ====='), b = t.indexOf('// ===== SHARED PARSE END ====='); assert(a >= 0 && b > a, 'markers'); return t.slice(a, b); };
+    await it('영수증 해석 코드가 컴퓨터 앱(receipt-ai.js)과 서버 함수에서 똑같음', () => assert(sharedPart(EDGE) === sharedPart(RAI), '두 파일의 SHARED PARSE 부분이 다릅니다'));
+    await it('서버 함수는 사용자 토큰으로 접근하고 secret 키를 쓰지 않음', () => {
+      assert(/Authorization: auth/.test(EDGE) && /auth\.getUser/.test(EDGE), 'user client');
+      assert(!/SECRET_KEY|SERVICE_ROLE/.test(EDGE), 'no secret key');
+      assert(/AZURE_DI_ENDPOINT/.test(EDGE) && /AZURE_DI_KEY/.test(EDGE), 'azure from secrets');
+      assert(/bump_ai_usage/.test(EDGE) && /'Access-Control-Allow-Origin'/.test(EDGE), 'usage + CORS');
+    });
+    await it('Azure 키를 앱이나 DB에 저장하지 않음', () => {
+      for (const f of ['electron/main.js', 'src/app.js', 'electron/preload.js', 'docs/app.js']) assert(!/azure_di_key|ai-settings-save|aiSettingsSave/.test(read(f)), f);
+    });
+    const core = await import(require('url').pathToFileURL(path.join(ROOT, 'docs/core.js')).href);
+    await it('휴대폰 앱의 HST 나누기가 컴퓨터 앱과 같음', () => {
+      const cases = [[[{ amount: 5.49, taxable: false }, { amount: 12.99, taxable: true }, { amount: 3, taxable: true }], 2.79],
+        [[{ amount: 1, taxable: true }, { amount: 1, taxable: true }, { amount: 1, taxable: true }], 1], [[{ amount: 10, taxable: false }], 1.3], [[], 0]];
+      for (const [it2, t] of cases) assertEqual(JSON.stringify(core.allocateTax(it2, t)), JSON.stringify(rai.allocateTax(it2, t)), 'same');
+      assertClose(core.taxFromRate([{ amount: 20, taxable: false }, { amount: 10, taxable: true }], 30, 13), 1.3, 1e-9, 'rate on taxable lines');
+      assertClose(core.taxFromRate([], 100, 13), 13, 1e-9, 'rate on subtotal');
+    });
+    await it('휴대폰 앱이 저장하는 값이 save_receipt_draft에서 그대로 동작', async () => {
+      await freshDb();
+      const id = (await db.one("INSERT INTO expense_drafts (file_rel,file_hash) VALUES ('2026/12/p.jpg','ph') RETURNING id")).id;
+      const p = core.buildSaveParams(id, { name: ' 식자재 ', date: '2026-12-14', amount: '48.47', hstRate: '13', tax: '3.06', note: '가맹점: H Mart',
+        items: [{ description: 'CABBAGE', qty: 2, unitPrice: 4.99, amount: 9.98, taxable: false }, { description: 'SOAP', qty: 1, unitPrice: 4.51, amount: 4.51, taxable: true }, { description: '', amount: 0 }] });
+      assertEqual(p.p_name, '식자재', 'trim'); assertEqual(p.p_items.length, 2, 'empty line dropped'); assertClose(p.p_items[1].hst, 3.06, 1e-9, 'all hst on taxable line');
+      const keys = Object.keys(p);
+      assertEqual(keys.join(','), 'p_draft_id,p_name,p_date,p_amount,p_hst_rate,p_tax,p_note,p_items', 'param names');
+      const sqlNames = SETUP.match(/FUNCTION save_receipt_draft\(([\s\S]*?)\)/)[1].match(/p_\w+/g).join(',');
+      assertEqual(sqlNames, keys.join(','), 'same as SQL function');
+      const r = await db.one('SELECT save_receipt_draft(?,?,?,?,?,?,?,CAST(? AS JSONB)) AS e', [p.p_draft_id, p.p_name, p.p_date, p.p_amount, p.p_hst_rate, p.p_tax, p.p_note, JSON.stringify(p.p_items)]);
+      const items = await db.query('SELECT description,taxable,hst FROM expense_items WHERE expense_id=? ORDER BY line_no', [r.e]);
+      assertEqual(items.length, 2, 'items'); assertEqual(items[1].taxable, 1, 'taxable'); assertClose(items[1].hst, 3.06, 1e-9, 'hst');
+    });
+    await it('QR 코드 주소의 설정 값을 휴대폰 앱이 읽음 (secret 키는 거부)', () => {
+      const enc = o => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url'); // electron/main.js의 mobile-qr과 같은 방식
+      assert(/toString\('base64url'\)/.test(read('electron/main.js')), 'main.js uses base64url');
+      const c = core.parseConfigHash('#cfg=' + enc({ u: 'https://abcdefghij.supabase.co/', k: 'sb_publishable_abc' }));
+      assertEqual(JSON.stringify(c), JSON.stringify({ url: 'https://abcdefghij.supabase.co', key: 'sb_publishable_abc' }), 'parsed');
+      assertEqual(core.parseConfigHash('#cfg=' + enc({ u: 'https://abcdefghij.supabase.co', k: 'sb_secret_abc' })), null, 'secret rejected');
+      assertEqual(core.parseConfigHash('#cfg=' + enc({ u: 'https://evil.example.com', k: 'sb_publishable_abc' })), null, 'other host rejected');
+      assertEqual(core.parseConfigHash('#nothing'), null, 'no cfg');
+    });
+    await it('사진 경로 형식이 컴퓨터 앱과 같음', () => {
+      const src = read('electron/cloud.js');
+      const fn = new Function(src.slice(src.indexOf('function storagePathFor'), src.indexOf('async function uploadBuffer')) + '; return storagePathFor;')();
+      const re = /^2026\/12\/20261214_[a-zA-Z0-9가-힣_-]+_[a-z0-9]{1,6}\.jpg$/;
+      assert(re.test(fn('H Mart #1', '.JPG', '2026-12-14')), 'desktop ' + fn('H Mart #1', '.JPG', '2026-12-14'));
+      assertEqual(core.storagePathFor('H Mart #1', '.JPG', '2026-12-14', 'ab12cd'), '2026/12/20261214_H_Mart_1_ab12cd.jpg', 'phone');
+    });
+    await it('사진 크기 계산 (긴 변 2400px)', () => {
+      assertEqual(JSON.stringify(core.fitSize(4032, 3024)), JSON.stringify({ width: 2400, height: 1800 }), 'landscape');
+      assertEqual(JSON.stringify(core.fitSize(1000, 2000)), JSON.stringify({ width: 1000, height: 2000 }), 'small kept');
+    });
+    await it('휴대폰 앱 화면에 넣는 값은 esc()를 거침', () => {
+      const A = read('docs/app.js'); const bad = [];
+      for (const m of A.matchAll(/\$\{([^}`]*\b(?:d|it|p|user)\.(?:name|merchant|source_name|created_by|description|file_rel|warnings|error|note|email|p_name)\b[^}`]*)\}/g))
+        // esc(...) 안에 있는 부분을 빼고도 데이터 필드가 남으면 이스케이프하지 않은 것입니다.
+        if (/\b(?:d|it|p|user)\.(?:name|merchant|source_name|created_by|description|file_rel|warnings|error|note|email|p_name)\b/.test(m[1].replace(/esc\([^()]*(?:\([^()]*\)[^()]*)*\)/g, '').replace(/[\w.]+\s*\?(?!\.)/g, ''))) bad.push(m[1]);
+      assert(bad.length === 0, bad.join(' | '));
+      assert(core.esc('<b>"x"</b>') === '&lt;b&gt;&quot;x&quot;&lt;/b&gt;', 'esc');
+    });
+    await it('PWA 파일 구성 (manifest, 아이콘, 서비스 워커)', () => {
+      const m = JSON.parse(read('docs/manifest.webmanifest'));
+      for (const i of m.icons) assert(fs.existsSync(path.join(ROOT, 'docs', i.src)), i.src);
+      const sw = read('docs/sw.js');
+      for (const f of ['index.html', 'app.js', 'core.js']) assert(sw.includes(f) && fs.existsSync(path.join(ROOT, 'docs', f)), f);
+      const ver = require('../package.json').dependencies['@supabase/supabase-js'].replace(/^\^/, '');
+      assert(read('docs/app.js').includes(`supabase-js@${ver}/+esm`), 'pinned supabase-js version ' + ver);
     });
   }
 

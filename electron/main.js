@@ -263,39 +263,37 @@ ipcMain.handle('open-receipt', async (e, p) => {
 // 영수증 자동 인식 (Azure Document Intelligence) → Expense 초안
 // 초안(expense_drafts)과 사진은 Supabase에 저장되므로 다른 컴퓨터에서도 이어서 확인할 수 있습니다.
 // ============================================================
-async function getSetting(k, d = '') { const r = await needDb().one('SELECT value FROM settings WHERE key=?', [k]); return r ? r.value : d; }
-async function setSetting(k, v) { await needOnline().run('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [k, String(v)]); }
-const usageKey = () => `azure_di_usage_${localDate().slice(0, 7)}`;
-async function aiUsage() { return { month: localDate().slice(0, 7), count: Number(await getSetting(usageKey(), '0')) || 0, limit: rai.FREE_MONTHLY_LIMIT }; }
-// 사용량은 여러 컴퓨터에서 동시에 늘 수 있으므로 DB 안에서 1을 더합니다.
-async function bumpUsage() {
-  await needOnline().run("INSERT INTO settings (key,value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(settings.value AS INTEGER)+1 AS TEXT)", [usageKey()]);
+// 영수증 인식은 Supabase의 서버 함수(analyze-receipt)가 합니다. Azure 키는 서버에만 있습니다.
+const AI_FUNCTION = 'analyze-receipt';
+const FREE_MONTHLY_LIMIT = 500;
+async function aiUsage() {
+  const month = localDate().slice(0, 7);
+  const r = await needDb().one('SELECT value FROM settings WHERE key=?', [`azure_di_usage_${month}`]);
+  return { month, count: Number(r && r.value) || 0, limit: FREE_MONTHLY_LIMIT };
 }
+ipcMain.handle('ai-settings-get', () => svcCall(async () => ({ ok: true, usage: await aiUsage() })));
+// 서버 함수와 Azure 연결 확인
+ipcMain.handle('ai-test', async () => {
+  try { needOnline(); return await cloud.invokeFunction(AI_FUNCTION, { test: true }); }
+  catch (err) { return { ok: false, error: friendlyError(err) }; }
+});
 
-ipcMain.handle('ai-settings-get', () => svcCall(async () => ({
-  ok: true, endpoint: await getSetting('azure_di_endpoint'), hasKey: !!(await getSetting('azure_di_key')), usage: await aiUsage()
-})));
-ipcMain.handle('ai-settings-save', (e, endpoint, key) => svcCall(async () => {
-  await setSetting('azure_di_endpoint', endpoint ? rai.normalizeEndpoint(endpoint) : '');
-  if (key) await setSetting('azure_di_key', String(key).trim());
-  return { ok: true };
-}));
-ipcMain.handle('ai-test', async (e, endpoint, key) => {
+// 휴대폰 앱 연결용 QR 코드: 휴대폰 앱 주소 + Supabase 주소와 publishable 키 (비밀번호는 넣지 않습니다)
+const MOBILE_APP_URL = 'https://3000s2.github.io/gyeongyang-baksa/';
+ipcMain.handle('mobile-qr', async () => {
   try {
-    return await rai.testConnection(net.fetch, endpoint || await getSetting('azure_di_endpoint'), (key || await getSetting('azure_di_key')).trim());
-  } catch (err) { return { ok: false, error: friendlyError(err) }; }
+    const c = cloud.getConfig();
+    if (!c.supabaseUrl || !c.publishableKey) throw new Error('Supabase 연결 설정이 없습니다.');
+    const cfg = Buffer.from(JSON.stringify({ u: c.supabaseUrl, k: c.publishableKey }), 'utf8').toString('base64url');
+    const url = `${MOBILE_APP_URL}#cfg=${cfg}`;
+    const qr = await require('qrcode').toDataURL(url, { margin: 1, width: 260, errorCorrectionLevel: 'M' });
+    return { ok: true, url, qr, appUrl: MOBILE_APP_URL };
+  } catch (err) { return { ok: false, error: err.message }; }
 });
 
 function sendProgress(p) { if (win && !win.isDestroyed()) win.webContents.send('ai-progress', p); }
 
-// 이전에 같은 가맹점으로 저장한 지출 이름을 찾아 기본값으로 씁니다. (예: H-Mart → 식자재)
-async function suggestName(merchant) {
-  if (!merchant) return '';
-  const r = await needDb().one("SELECT name FROM expenses WHERE note LIKE ? ORDER BY id DESC LIMIT 1", [`%가맹점: ${merchant}%`]);
-  return r ? r.name : merchant;
-}
-
-// 파일 하나 처리: Storage에 올리고, Azure로 인식하고, 초안을 만듭니다.
+// 파일 하나 처리: Storage에 올리고, 초안을 만들고, 서버 함수로 인식합니다.
 async function processReceiptFile(src) {
   const db = needOnline();
   const orig = fs.readFileSync(src);
@@ -308,28 +306,31 @@ async function processReceiptFile(src) {
       [u.path, hash, path.basename(src), localDate(), (cloud.getUser() || {}).email || ''])).id;
   } catch (err) {
     await cloud.removeObjects([u.path]).catch(() => { });
-    if (/duplicate key|unique/i.test(err.message)) return { skipped: 'duplicate' }; // 다른 컴퓨터에서 같은 사진을 동시에 올린 경우
+    if (/duplicate key|unique/i.test(err.message)) return { skipped: 'duplicate' }; // 다른 기기에서 같은 사진을 동시에 올린 경우
     throw err;
   }
-  try {
-    const usage = await aiUsage();
-    if (usage.count >= usage.limit) throw new Error(`이번 달 무료 한도(${usage.limit}장)를 모두 사용했습니다. 다음 달에 다시 시도하거나 직접 입력하세요.`);
-    await bumpUsage();
-    const result = await rai.analyzeReceipt(net.fetch, await getSetting('azure_di_endpoint'), await getSetting('azure_di_key'), u.buf);
-    const p = rai.parseReceiptResult(result, localDate());
-    await db.run('UPDATE expense_drafts SET merchant=?,name=?,date=?,subtotal=?,tax=?,total=?,hst_rate=?,warnings=?,items_json=? WHERE id=?',
-      [p.merchant, await suggestName(p.merchant), p.date, p.subtotal, p.tax, p.total, p.hstRate, p.warnings.join('\n'), JSON.stringify(p.items || []), draftId]);
-    return { draftId };
-  } catch (err) {
-    await db.run('UPDATE expense_drafts SET error=? WHERE id=?', [friendlyError(err), draftId]).catch(() => { });
-    return { draftId, error: err.message };
-  }
+  return analyzeDraft(draftId);
 }
+// 서버 함수로 초안 하나를 인식합니다. 실패하면 함수가 초안에 오류를 기록합니다.
+async function analyzeDraft(draftId) {
+  const r = await cloud.invokeFunction(AI_FUNCTION, { draft_id: draftId });
+  if (r && r.ok) return { draftId };
+  const msg = (r && r.error) || '인식 실패';
+  // 함수가 오류를 기록하지 못한 경우(함수 미배포, 연결 실패 등)를 위해 여기서도 남깁니다.
+  await needOnline().run("UPDATE expense_drafts SET error=? WHERE id=? AND status='pending'", [msg, draftId]).catch(() => { });
+  return { draftId, error: msg };
+}
+ipcMain.handle('ai-draft-retry', (e, id) => svcCall(async () => {
+  needOnline();
+  sendProgress({ done: 0, total: 1, current: '다시 인식' });
+  const r = await analyzeDraft(id);
+  sendProgress({ done: 1, total: 1, current: '' });
+  return r.error ? { ok: false, error: r.error } : { ok: true };
+}));
 
 ipcMain.handle('ai-import-files', async () => {
   try {
     needOnline();
-    if (!(await getSetting('azure_di_endpoint')) || !(await getSetting('azure_di_key'))) throw new Error('Company Info에서 Azure 엔드포인트와 키를 먼저 저장하세요.');
     const r = await dialog.showOpenDialog(win, { filters: [{ name: 'Receipts', extensions: IMG_EXT.filter(x => x !== '.gif').map(x => x.slice(1)) }], properties: ['openFile', 'multiSelections'] });
     if (r.canceled || !r.filePaths.length) return { ok: false, error: 'Cancelled' };
     const res = { processed: 0, duplicates: 0, errors: 0 };

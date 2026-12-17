@@ -231,6 +231,26 @@ BEGIN
 END;
 $$;
 
+-- Azure 영수증 인식 사용량(월별)을 1 올리고 새 값을 돌려줍니다. (여러 기기에서 동시에 불러도 정확하게 셉니다)
+CREATE OR REPLACE FUNCTION bump_ai_usage(p_key TEXT)
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE v INTEGER;
+BEGIN
+  IF p_key IS NULL OR p_key !~ '^azure_di_usage_[0-9]{4}-[0-9]{2}$' THEN
+    RAISE EXCEPTION '잘못된 사용량 키입니다.';
+  END IF;
+  INSERT INTO settings (key, value) VALUES (p_key, '1')
+  ON CONFLICT (key) DO UPDATE SET value = (COALESCE(NULLIF(settings.value, ''), '0')::INTEGER + 1)::TEXT
+  RETURNING value::INTEGER INTO v;
+  RETURN v;
+END;
+$$;
+
+-- v5.1부터 Azure 키는 Edge Function의 Secrets에만 둡니다. 예전에 DB에 저장한 키가 있으면 지웁니다.
+DELETE FROM settings WHERE key IN ('azure_di_key', 'azure_di_endpoint');
+
 -- ===== SUPABASE ONLY BELOW =====
 -- (아래는 Supabase에서만 실행됩니다. 테스트용 PostgreSQL에서는 건너뜁니다.)
 
@@ -249,6 +269,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_deskt
 -- (UPDATE는 기존 데이터를 가져온 뒤 자동 번호를 맞출 때 필요합니다)
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO app_desktop;
 GRANT EXECUTE ON FUNCTION save_receipt_draft(BIGINT, TEXT, TEXT, DOUBLE PRECISION, DOUBLE PRECISION, DOUBLE PRECISION, TEXT, JSONB) TO app_desktop, authenticated;
+GRANT EXECUTE ON FUNCTION bump_ai_usage(TEXT) TO app_desktop, authenticated;
 
 -- ---------- 접근 권한 (Row Level Security) ----------
 -- 로그인한 사용자(사장님, 직원)와 컴퓨터 앱 계정만 모든 데이터를 읽고 쓸 수 있습니다. 로그인하지 않은 사람은 아무것도 못 봅니다.

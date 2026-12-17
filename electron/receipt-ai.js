@@ -5,6 +5,9 @@ const API_VERSION = '2024-11-30';
 const FREE_MONTHLY_LIMIT = 500;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
+// ===== SHARED PARSE START =====
+// 이 표시부터 'SHARED PARSE END'까지는 Supabase Edge Function(supabase/functions/analyze-receipt/index.ts)에도 똑같이 들어 있습니다.
+// 한쪽을 고치면 다른 쪽도 똑같이 고치세요. (테스트가 두 부분이 같은지 확인합니다)
 const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 
 function normalizeEndpoint(ep) {
@@ -119,6 +122,8 @@ function parseReceiptResult(result, fallbackDate) {
     hstRate, items, confidence: typeof doc.confidence === 'number' ? doc.confidence : null, warnings
   };
 }
+
+// ===== SHARED PARSE END =====
 
 // ---------- Azure 호출 ----------
 // fetchImpl: Electron의 net.fetch 또는 Node fetch

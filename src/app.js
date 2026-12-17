@@ -1,4 +1,4 @@
-// 나만의 경영박사 v5.0
+// 나만의 경영박사 v5.1
 // SQL 작성 규칙: 이 파일의 SQL은 Supabase(PostgreSQL)와 오프라인 사본(SQLite)에서 모두 실행됩니다.
 // 그래서 두 DB에서 같은 뜻인 문법만 씁니다. 예) 월: SUBSTR(date,1,7) / 검색: LOWER(col) LIKE LOWER(?) / 새 id: INSERT ... RETURNING id
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
@@ -97,7 +97,7 @@ if(window.api?.onMenuAction){
           <h4>🏢 거래처 관리</h4><p>개인(C)/거래처(I) 고객 등록. 거래처는 할인율과 Invoice 발행 가능.</p>
           <h4>📦 제품 등록</h4><p>판매 제품(메뉴) 등록 및 가격 설정.</p>
           <h4>📋 PO Create</h4><p>주문 생성, 결제 관리, 배달 상태 추적. 🚚 배달전 버튼으로 미배달 주문만 필터링.</p>
-          <h4>💸 Expense</h4><p>경비 등록. 세금(HST/GST/PST) 자동 계산. 📷 영수증 자동 입력으로 영수증 사진에서 상호, 날짜, 금액, HST를 읽어 Expense를 만들 수 있습니다. (Company Info에서 Azure 키 설정 필요)</p>
+          <h4>💸 Expense</h4><p>경비 등록. 세금(HST/GST/PST) 자동 계산. 📷 영수증 자동 입력으로 영수증 사진에서 상호, 날짜, 금액, HST를 읽어 Expense를 만들 수 있습니다. 휴대폰 앱에서 찍은 영수증도 함께 확인할 수 있습니다. (Supabase 서버 함수 설정 필요)</p>
           <h4>💰 거래처 리포트</h4><p>특정 고객의 구매 패턴, 월별 추이 분석.</p>
           <h4>📊 세금 보고서</h4><p>T2125 기반 세금 보고 자료 생성. Excel 내보내기 가능.</p>
           <h4>🚚 배달 최적화</h4><p>Google Maps 기반 배달 경로 최적화. Settings에서 API Key 설정 필요.</p>
@@ -315,12 +315,17 @@ async function loadCompanyInfo(){destroyCharts();$('#hd').innerText='Company Inf
   </div>
   <div class="card" style="max-width:650px;margin-top:20px">
     <h3 style="font-size:1em;margin-bottom:12px">📷 영수증 자동 인식 (Azure)</h3>
-    <div class="info-box" style="font-size:.85em">Azure Document Intelligence(무료 F0, 월 500장)의 <strong>엔드포인트</strong>와 <strong>키 1</strong>을 붙여 넣으세요. 키는 Supabase에 저장되어 모든 컴퓨터에서 함께 씁니다.</div>
-    <div class="fg"><label>Endpoint</label><input id="aiEp" placeholder="https://이름.cognitiveservices.azure.com/"></div>
-    <div class="fg"><label>Key</label><input id="aiKey" type="password" autocomplete="off" placeholder="키 1"></div>
+    <div class="info-box" style="font-size:.85em">영수증 인식은 Supabase의 서버 함수(<strong>analyze-receipt</strong>)가 Azure로 처리합니다. Azure 엔드포인트와 키는 앱에 넣지 않고, Supabase → Edge Functions → <strong>Secrets</strong>에 <code>AZURE_DI_ENDPOINT</code>, <code>AZURE_DI_KEY</code>로 저장합니다. (설치 가이드 참고)</div>
     <div id="aiUsage" style="font-size:.85em;color:var(--text-muted)"></div>
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="aiTestConn()">🔌 연결 테스트</button><button class="btn green" onclick="aiSaveSettings()">저장</button></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="aiTestConn()">🔌 연결 테스트</button></div>
     <div id="aiMsg"></div>
+  </div>
+  <div class="card" style="max-width:650px;margin-top:20px">
+    <h3 style="font-size:1em;margin-bottom:12px">📱 휴대폰 앱 연결</h3>
+    <div class="info-box" style="font-size:.85em">휴대폰 카메라로 아래 QR 코드를 찍으면 휴대폰 앱이 열리고 Supabase 연결이 자동으로 설정됩니다. 그다음 각자의 이메일과 비밀번호로 로그인하세요.<br>
+      휴대폰에서 영수증을 찍으면 바로 올라가고 인식되며, 확인 대기 목록은 휴대폰과 컴퓨터 어느 쪽에서든 확인하고 저장할 수 있습니다.<br>
+      브라우저 메뉴의 <strong>홈 화면에 추가</strong>를 누르면 앱처럼 쓸 수 있습니다.</div>
+    <div style="text-align:center"><button class="btn" id="qrBtn" onclick="showMobileQr()">QR 코드 보기</button><div id="qrBox"></div></div>
   </div>`;
   fillAiSettings();
 }
@@ -328,22 +333,20 @@ async function loadCompanyInfo(){destroyCharts();$('#hd').innerText='Company Inf
 async function fillAiSettings(){
   if(!api.aiSettingsGet)return;
   const r=await api.aiSettingsGet();if(!r.ok)return;
-  const ep=$('#aiEp');if(ep)ep.value=r.endpoint||'';
-  const k=$('#aiKey');if(k&&r.hasKey)k.placeholder='저장됨 (바꿀 때만 입력)';
   const u=$('#aiUsage');if(u)u.innerHTML=`이번 달(${esc(r.usage.month)}) 사용: <strong>${r.usage.count}</strong> / ${r.usage.limit}장`;
 }
 function aiMsg(html,ms){const m=$('#aiMsg');if(!m)return;m.innerHTML=html;if(ms)setTimeout(()=>{if(m)m.innerHTML='';},ms);}
-window.aiSaveSettings=async()=>{
-  const r=await api.aiSettingsSave($('#aiEp').value.trim(),$('#aiKey').value.trim());
-  if(!r.ok){aiMsg(`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`);return;}
-  $('#aiKey').value='';aiMsg('<div class="info-box success" style="margin-top:8px">✅ 저장했습니다</div>',2500);fillAiSettings();
-};
 window.aiTestConn=async()=>{
   aiMsg('<div class="info-box" style="margin-top:8px">연결 확인 중...</div>');
-  const r=await api.aiTest($('#aiEp').value.trim(),$('#aiKey').value.trim());
-  aiMsg(r.ok?'<div class="info-box success" style="margin-top:8px">✅ 연결되었습니다. 저장을 누르세요.</div>':`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`);
+  const r=await api.aiTest();
+  aiMsg(r.ok?'<div class="info-box success" style="margin-top:8px">✅ 서버 함수와 Azure가 모두 연결되었습니다.</div>':`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`);
 };
-
+window.showMobileQr=async()=>{
+  const r=await api.mobileQr();const b=$('#qrBox');if(!b)return;
+  if(!r.ok){b.innerHTML=`<div class="info-box err" style="margin-top:8px">❌ ${esc(r.error)}</div>`;return;}
+  b.innerHTML=`<img src="${esc(r.qr)}" alt="QR" style="margin-top:10px;width:220px;height:220px;image-rendering:pixelated"><div style="font-size:.8em;color:var(--text-muted);margin-top:4px">휴대폰 앱 주소: ${esc(r.appUrl)}</div>`;
+  $('#qrBtn').style.display='none';
+};
 
 window.saveCompanyInfo=async()=>{
   await apiRun("UPDATE company_info SET name=?,address=?,contact=?,notes=?,tax_gst=?,tax_pst=?,tax_hst=? WHERE id=1",
@@ -1069,13 +1072,12 @@ if(window.api?.onAiProgress){
 }
 window.openAiReceipts=async()=>{
   const st=await api.aiSettingsGet();
-  const ready=st.ok&&st.endpoint&&st.hasKey;
+  const usage=st.ok?st.usage:{count:0,limit:500};
   openM(`<h3>📷 영수증 자동 입력</h3>
-    ${ready?`<div class="info-box" style="font-size:.85em"><strong>📁 컴퓨터에서 사진 선택</strong>: 영수증 사진을 고릅니다. Ctrl이나 Shift를 누른 채 클릭하면 여러 장을 한 번에 고를 수 있고, 한 장씩 차례로 인식합니다.<br>
-      사진은 Supabase에 올라가므로, 확인 대기 목록은 다른 컴퓨터에서도 이어서 확인할 수 있습니다.<br>
-      인식 결과를 확인하고 저장하면 Expense가 만들어지고 영수증이 연결됩니다. 이번 달 사용 ${st.usage.count} / ${st.usage.limit}장</div>
-    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn" onclick="aiImport()">📁 컴퓨터에서 사진 선택 (여러 장 가능)</button></div>`
-    :`<div class="info-box warn">Company Info 화면에서 Azure 엔드포인트와 키를 먼저 저장하세요.</div>`}
+    ${`<div class="info-box" style="font-size:.85em"><strong>📁 컴퓨터에서 사진 선택</strong>: 영수증 사진을 고릅니다. Ctrl이나 Shift를 누른 채 클릭하면 여러 장을 한 번에 고를 수 있고, 한 장씩 차례로 인식합니다.<br>
+      휴대폰 앱에서 찍은 영수증도 이 목록에 나타납니다. 확인 대기 목록은 휴대폰과 다른 컴퓨터에서도 이어서 확인할 수 있습니다.<br>
+      인식 결과를 확인하고 저장하면 Expense가 만들어지고 영수증이 연결됩니다. 이번 달 사용 ${usage.count} / ${usage.limit}장</div>
+    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn" onclick="aiImport()">📁 컴퓨터에서 사진 선택 (여러 장 가능)</button><button class="btn gray" onclick="renderAiDrafts()" title="휴대폰에서 올린 영수증을 불러옵니다">🔄 새로 고침</button></div>`}
     <div id="aiProg"></div><div id="aiRes"></div>
     <div id="aiDrafts"><div class="loading">로딩 중...</div></div>
     <div style="text-align:right;margin-top:12px"><button class="btn gray" onclick="closeM();refreshExp(1);refreshAiBadge()">닫기</button></div>`,'modal-lg');
@@ -1089,6 +1091,11 @@ window.aiImport=async()=>{
   $('#aiRes').innerHTML=`<div class="info-box ${r.errors?'warn':'success'}">${esc(parts.join(' · '))}</div>`;
   renderAiDrafts();refreshAiBadge();
 };
+window.aiRetry=async(id)=>{
+  const r=await api.aiDraftRetry(id);
+  if(!r.ok)alert('다시 인식하지 못했습니다.\n'+(r.error||''));
+  renderAiDrafts();refreshAiBadge();
+};
 async function renderAiDrafts(){
   const el=$('#aiDrafts');if(!el)return;
   const r=await api.aiDraftsList();
@@ -1100,7 +1107,8 @@ async function renderAiDrafts(){
     <div style="width:120px;flex-shrink:0;text-align:center">${d.thumb?`<img src="${esc(d.thumb)}" style="max-width:120px;max-height:160px;border-radius:6px;cursor:pointer" onclick="api.aiDraftOpen(${d.id})">`:`<button class="btn gray" onclick="api.aiDraftOpen(${d.id})">원본 보기</button>`}
       <div style="font-size:.75em;color:var(--text-muted);word-break:break-all;margin-top:4px">${esc(d.source_name)}</div></div>
     <div style="flex:1;min-width:0">
-      ${d.error?`<div class="info-box err" style="font-size:.85em">❌ ${esc(d.error)}<br>직접 입력해서 저장할 수 있습니다.</div>`:''}
+      ${d.error?`<div class="info-box err" style="font-size:.85em">❌ ${esc(d.error)}<br>직접 입력해서 저장하거나 <button class="btn gray" style="padding:2px 10px;font-size:.95em" onclick="aiRetry(${d.id})">🔄 다시 인식</button>을 누르세요.</div>`
+        :(!d.merchant&&!d.subtotal&&!d.warnings?`<div class="info-box" style="font-size:.85em">⏳ 아직 인식 결과가 없습니다. (휴대폰에서 방금 올렸다면 잠시 뒤 새로 고침) <button class="btn gray" style="padding:2px 10px;font-size:.95em" onclick="aiRetry(${d.id})">🔄 다시 인식</button></div>`:'')}
       ${d.warnings?`<div class="info-box warn" style="font-size:.85em">⚠️ ${esc(d.warnings).replace(/\n/g,'<br>⚠️ ')}</div>`:''}
       <div class="fg-row">
         <div class="fg"><label>Expense Name *</label><input id="aiN${d.id}" value="${esc(d.name||d.merchant)}"></div>
