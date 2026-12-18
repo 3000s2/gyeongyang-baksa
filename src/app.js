@@ -1,4 +1,4 @@
-// 나만의 경영박사 v5.1
+// 나만의 경영박사 v5.3
 // SQL 작성 규칙: 이 파일의 SQL은 Supabase(PostgreSQL)와 오프라인 사본(SQLite)에서 모두 실행됩니다.
 // 그래서 두 DB에서 같은 뜻인 문법만 씁니다. 예) 월: SUBSTR(date,1,7) / 검색: LOWER(col) LIKE LOWER(?) / 새 id: INSERT ... RETURNING id
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
@@ -1087,7 +1087,7 @@ window.aiImport=async()=>{
   $('#aiRes').innerHTML='';
   const r=await api.aiImportFiles();
   if(!r.ok){if(r.error!=='Cancelled')$('#aiRes').innerHTML=`<div class="info-box err">❌ ${esc(r.error)}</div>`;return;}
-  const parts=[`${r.processed}장 처리`];if(r.duplicates)parts.push(`중복 ${r.duplicates}장 건너뜀`);if(r.errors)parts.push(`인식 실패 ${r.errors}장`);
+  const parts=[r.merged?`사진 ${r.merged}장을 영수증 1건으로 합쳐 처리`:`${r.processed}건 처리`];if(r.duplicates)parts.push(`중복 ${r.duplicates}건 건너뜀`);if(r.errors)parts.push(`인식 실패 ${r.errors}건`);
   $('#aiRes').innerHTML=`<div class="info-box ${r.errors?'warn':'success'}">${esc(parts.join(' · '))}</div>`;
   renderAiDrafts();refreshAiBadge();
 };
@@ -1115,71 +1115,63 @@ async function renderAiDrafts(){
         <div class="fg"><label>Date *</label><input type="date" id="aiDt${d.id}" value="${esc(d.date)}"></div>
       </div>
       <div class="fg-row">
-        <div class="fg"><label>Amount (before tax)</label><input type="number" step="0.01" id="aiA${d.id}" value="${d.subtotal}" oninput="aiItemsRender(${d.id})"></div>
+        <div class="fg"><label>Amount (before tax)</label><input type="number" step="0.01" id="aiA${d.id}" value="${d.subtotal}" oninput="aiTotal(${d.id})"></div>
         <div class="fg"><label>HST %</label><input type="number" step="0.01" id="aiR${d.id}" value="${d.hst_rate}" oninput="aiRecalc(${d.id})"></div>
-        <div class="fg"><label>HST ($)</label><input type="number" step="0.01" id="aiT${d.id}" value="${d.tax}" oninput="aiItemsRender(${d.id})"></div>
+        <div class="fg"><label>HST ($)</label><input type="number" step="0.01" id="aiT${d.id}" value="${d.tax}" oninput="aiTotal(${d.id})"></div>
       </div>
-      <div class="fg"><label>품목 라인 <span style="font-weight:normal;color:var(--text-muted);font-size:.85em">(HST 과세 체크된 줄에 영수증 HST를 금액 비율로 나눕니다)</span></label><div id="aiIt${d.id}"></div></div>
+      <div style="font-size:.9em;margin:-4px 0 8px">입력 합계: <strong id="aiSum${d.id}"></strong> <span id="aiSumChk${d.id}"></span></div>
+      <details class="fg"><summary style="cursor:pointer;font-size:.85em;color:var(--text-muted)">📋 품목 <span id="aiItN${d.id}"></span> (기록용, 세금 계산에는 쓰지 않음)</summary><div id="aiIt${d.id}" style="margin-top:6px"></div></details>
       <div class="fg"><label>Note</label><input id="aiNo${d.id}" value="${esc(d.merchant?'가맹점: '+d.merchant:'')}"></div>
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center">
-        <span style="font-size:.85em;color:var(--text-muted)">영수증 합계: <strong>${fC(d.total)}</strong></span>
+        <span style="font-size:.85em;color:var(--text-muted)">영수증에 찍힌 합계: <strong id="aiRT${d.id}" data-v="${Number(d.total)||0}">${fC(d.total)}</strong></span>
         <span><button class="btn gray" onclick="aiCancel(${d.id})" title="올린 사진과 인식 결과를 지웁니다. 나중에 같은 사진을 다시 가져올 수 있습니다">가져오기 취소</button> <button class="btn green" onclick="aiSave(${d.id})">저장</button></span>
       </div>
     </div></div>`).join('');
-  r.drafts.forEach(d=>aiItemsRender(d.id));
+  r.drafts.forEach(d=>{aiItemsRender(d.id);aiTotal(d.id);});
 }
-// HST %를 바꾸면 HST 금액을 다시 계산합니다. 품목이 있으면 과세 라인 합계에만 세율을 적용합니다.
+// HST %를 바꾸면 세전 금액에 세율을 곱해 HST 금액을 다시 계산합니다.
 window.aiRecalc=id=>{
   const a=parseFloat($('#aiA'+id).value)||0,r=parseFloat($('#aiR'+id).value)||0;
-  const items=_aiItems[id]||[];const tb=items.filter(i=>i.taxable).reduce((s,i)=>s+(Number(i.amount)||0),0);
-  const base=items.length?tb:a;
-  $('#aiT'+id).value=(Math.round(base*r)/100).toFixed(2);aiItemsRender(id);
+  $('#aiT'+id).value=(Math.round(a*r)/100).toFixed(2);aiTotal(id);
+};
+// 세전 금액 + HST가 영수증에 찍힌 합계와 같은지 보여 줍니다.
+window.aiTotal=id=>{
+  const a=parseFloat($('#aiA'+id)?.value)||0,t=parseFloat($('#aiT'+id)?.value)||0,rt=Number($('#aiRT'+id)?.dataset.v)||0;
+  const sum=r2(a+t),el=$('#aiSum'+id),ck=$('#aiSumChk'+id);if(!el)return;
+  el.textContent=fC(sum);
+  ck.innerHTML=!rt?'':(Math.abs(sum-rt)<0.015?'<span class="text-green">✔ 영수증 합계와 같음</span>':`<span class="text-red">영수증 합계(${fC(rt)})와 ${fC(r2(sum-rt))} 차이</span>`);
 };
 
-// ---- 품목 라인 (영수증 1건 + 품목 상세) ----
+// ---- 품목 라인 (기록용) ----
 const _aiItems={};
 const r2=n=>Math.round((Number(n)||0)*100)/100;
-// electron/receipt-ai.js의 allocateTax와 같은 규칙입니다. (저장할 때 main에서 다시 계산합니다)
-function aiAllocate(items,tax){
-  tax=r2(tax);const out=items.map(i=>({...i,hst:0}));
-  const tx=out.filter(i=>i.taxable&&i.amount>0);const base=tx.reduce((s,i)=>s+i.amount,0);
-  if(!(tax>0)||!(base>0))return out;
-  let used=0;tx.forEach((i,k)=>{if(k===tx.length-1)i.hst=r2(tax-used);else{i.hst=r2(tax*i.amount/base);used=r2(used+i.hst);}});
-  return out;
-}
 window.aiItemsRender=id=>{
   const box=$('#aiIt'+id);if(!box)return;
   const items=_aiItems[id]||[];
-  const tax=parseFloat($('#aiT'+id)?.value)||0,sub=parseFloat($('#aiA'+id)?.value)||0;
-  const al=aiAllocate(items,tax);
+  const n=$('#aiItN'+id);if(n)n.textContent=`${items.length}줄`;
   const sum=r2(items.reduce((s,i)=>s+(Number(i.amount)||0),0));
-  const diff=r2(sum-sub);
-  box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:60px">수량</th><th style="width:90px">금액</th><th style="width:60px;text-align:center">HST 과세</th><th style="width:70px">HST</th><th style="width:32px"></th></tr>
-    ${items.length===0?'<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">인식된 품목이 없습니다. 필요하면 줄을 추가하세요.</td></tr>':''}
+  box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:60px">수량</th><th style="width:90px">금액</th><th style="width:40px"></th></tr>
+    ${items.length===0?'<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">인식된 품목이 없습니다.</td></tr>':''}
     ${items.map((it,k)=>`<tr>
       <td>${k+1}</td>
-      <td><input value="${esc(it.description)}" oninput="aiItemSet(${id},${k},'description',this.value)" style="padding:4px"></td>
-      <td><input type="number" step="0.01" value="${it.qty}" oninput="aiItemSet(${id},${k},'qty',this.value)" style="padding:4px"></td>
-      <td><input type="number" step="0.01" value="${it.amount}" oninput="aiItemSet(${id},${k},'amount',this.value,true)" style="padding:4px"></td>
-      <td style="text-align:center"><input type="checkbox" ${it.taxable?'checked':''} onchange="aiItemSet(${id},${k},'taxable',this.checked,true)" style="width:auto"></td>
-      <td>${al[k].hst?fC(al[k].hst):'—'}</td>
-      <td><button class="act-btn del" onclick="aiItemDel(${id},${k})" title="줄 삭제">✕</button></td>
+      <td><input value="${esc(it.description)}" oninput="aiItemSet(${id},${k},'description',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><input type="number" step="0.01" value="${it.qty}" oninput="aiItemSet(${id},${k},'qty',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><input type="number" step="0.01" value="${it.amount}" oninput="aiItemSet(${id},${k},'amount',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><button class="act-btn del" onclick="aiItemDel(${id},${k})" title="줄 삭제 (긴 영수증에서 두 번 잡힌 줄 등)">✕</button></td>
     </tr>`).join('')}</table></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:.85em">
-      <span>라인 합계 <strong>${fC(sum)}</strong>${items.length&&Math.abs(diff)>0.005?` · 세전 금액과 <span class="text-red">${fC(diff)}</span> 차이 <button class="act-btn" onclick="aiUseLineSum(${id})">세전 금액을 라인 합계로</button>`:''}</span>
+      <span>라인 합계 <strong>${fC(sum)}</strong></span>
       <button class="act-btn" onclick="aiItemAdd(${id})">+ 줄 추가</button>
     </div>`;
 };
 window.aiItemSet=(id,k,f,v,rerender)=>{
   const it=(_aiItems[id]||[])[k];if(!it)return;
-  if(f==='taxable')it.taxable=!!v;else if(f==='description')it.description=v;else it[f]=r2(v);
-  if(f==='qty'&&it.qty)it.unitPrice=r2(it.amount/it.qty);
-  if(f==='amount'&&it.qty)it.unitPrice=r2(it.amount/it.qty);
+  if(f==='description')it.description=v;else it[f]=r2(v);
+  if((f==='qty'||f==='amount')&&it.qty)it.unitPrice=r2(it.amount/it.qty);
   if(rerender)aiItemsRender(id);
 };
-window.aiItemAdd=id=>{(_aiItems[id]=_aiItems[id]||[]).push({description:'',qty:1,unitPrice:0,amount:0,taxable:(parseFloat($('#aiT'+id)?.value)||0)>0});aiItemsRender(id);};
+window.aiItemAdd=id=>{(_aiItems[id]=_aiItems[id]||[]).push({description:'',qty:1,unitPrice:0,amount:0});aiItemsRender(id);};
 window.aiItemDel=(id,k)=>{(_aiItems[id]||[]).splice(k,1);aiItemsRender(id);};
-window.aiUseLineSum=id=>{const sum=r2((_aiItems[id]||[]).reduce((s,i)=>s+(Number(i.amount)||0),0));$('#aiA'+id).value=sum.toFixed(2);aiItemsRender(id);};
 window.aiSave=async(id)=>{
   const r=await api.aiDraftSave(id,{name:$('#aiN'+id).value,date:$('#aiDt'+id).value,amount:$('#aiA'+id).value,hstRate:$('#aiR'+id).value,tax:$('#aiT'+id).value,note:$('#aiNo'+id).value,items:_aiItems[id]||[]});
   if(!r.ok){showInlineErr(esc(r.error));return;}
@@ -1231,41 +1223,60 @@ window.viewExpItems=async(id)=>{
   const r=await api.getExpenseItems(id);const items=r.ok?r.items:[];
   const sum=items.reduce((s,i)=>s+i.amount,0),hst=items.reduce((s,i)=>s+i.hst,0);
   openM(`<h3>📋 영수증 품목 — ${esc(e.name)} (${esc(e.date)})</h3>
-    <table><tr><th>#</th><th>품목</th><th>수량</th><th>단가</th><th>금액</th><th>HST 과세</th><th>HST</th><th>합계</th></tr>
+    ${hst>0?`<table><tr><th>#</th><th>품목</th><th>수량</th><th>단가</th><th>금액</th><th>HST 과세</th><th>HST</th><th>합계</th></tr>
     ${items.map(i=>`<tr><td>${i.line_no}</td><td>${esc(i.description)}</td><td>${fN(i.qty)}</td><td>${fC(i.unit_price)}</td><td>${fC(i.amount)}</td><td style="text-align:center">${i.taxable?'✔':'—'}</td><td>${i.hst?fC(i.hst):'—'}</td><td class="text-bold">${fC(i.amount+i.hst)}</td></tr>`).join('')}
-    <tr style="font-weight:bold;background:var(--bg-light,#f5f5f5)"><td></td><td>합계</td><td></td><td></td><td>${fC(sum)}</td><td></td><td>${fC(hst)}</td><td>${fC(sum+hst)}</td></tr></table>
+    <tr style="font-weight:bold;background:var(--bg-light,#f5f5f5)"><td></td><td>합계</td><td></td><td></td><td>${fC(sum)}</td><td></td><td>${fC(hst)}</td><td>${fC(sum+hst)}</td></tr></table>`
+    :`<table><tr><th>#</th><th>품목</th><th>수량</th><th>단가</th><th>금액</th></tr>
+    ${items.map(i=>`<tr><td>${i.line_no}</td><td>${esc(i.description)}</td><td>${fN(i.qty)}</td><td>${fC(i.unit_price)}</td><td>${fC(i.amount)}</td></tr>`).join('')}
+    <tr style="font-weight:bold;background:var(--bg-light,#f5f5f5)"><td></td><td>합계</td><td></td><td></td><td>${fC(sum)}</td></tr></table>
+    <div style="font-size:.85em;color:var(--text-muted);margin-top:6px">세금은 영수증의 HST 총액(${fC(e.tax_hst||0)})으로 Expense에 저장되어 있습니다.</div>`}
     ${Math.abs(sum-e.amount)>0.005?`<div class="info-box warn" style="font-size:.85em;margin-top:8px">품목 합계(${fC(sum)})와 Expense 금액(${fC(e.amount)})이 다릅니다. 영수증의 할인이나 빠진 줄 때문일 수 있습니다.</div>`:''}
     <div style="text-align:right;margin-top:14px"><button class="btn gray" onclick="closeM()">닫기</button></div>`,'modal-lg');
 };
 
 window.openReceipt=async(rel)=>{const r=await api.openReceipt(rel);if(!r.ok)alert(r.error);};
 
-window.addExpense=async()=>{
-  _expReceipts=[];_expHstFixed=null;
-  const ci=(await apiQuery("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{};
-  openM(`<h3>Add Expense</h3>
-    <div class="fg"><label>Expense Name *</label><input id="expN"></div>
-    <div class="fg"><label>Amount ($) * (before tax)</label><input type="number" id="expA" value="0" step="0.01"></div>
-    <div class="fg"><label>Date *</label><input type="date" id="expD" value="${today()}"></div>
+// ---- Expense 입력/수정 (품목 라인 포함) ----
+// 품목은 '무엇을 샀는지' 기록용이고, 세금은 HST 금액(영수증의 HST 총액)만 씁니다.
+let _expItems=[];
+let _expReceipts=[];
+async function openExpenseModal(id){
+  const e=id?(await apiQuery("SELECT * FROM expenses WHERE id=?",[id])).data[0]:null;
+  if(id&&!e){alert('Expense를 찾지 못했습니다.');return;}
+  const ci=e?{}:((await apiQuery("SELECT tax_gst,tax_pst,tax_hst FROM company_info WHERE id=1")).data[0]||{});
+  _expItems=id?(await apiQuery("SELECT description,qty,unit_price,amount,taxable,hst FROM expense_items WHERE expense_id=? ORDER BY line_no,id",[id])).data.map(i=>({...i})):[];
+  _expReceipts=e&&e.receipt_path?e.receipt_path.split('|').filter(p=>p).map(p=>({path:p,filename:p.split(/[\\/]/).pop()})):[];
+  const amt=e?e.amount:0,hstR=e?(e.tax_hst_rate||0):(ci.tax_hst||0),hst=e?(e.tax_hst||0):0;
+  openM(`<h3>${id?'Edit':'Add'} Expense</h3>
+    <div class="fg"><label>Expense Name *</label><input id="expN" value="${esc(e?e.name:'')}"></div>
     <div class="fg-row">
-      <div class="fg"><label>GST (%)</label><input type="number" id="expGST" value="${ci.tax_gst||0}" step="0.01" min="0"></div>
-      <div class="fg"><label>PST (%)</label><input type="number" id="expPST" value="${ci.tax_pst||0}" step="0.01" min="0"></div>
-      <div class="fg"><label>HST (%) — applied</label><input type="number" id="expHST" value="${ci.tax_hst||0}" step="0.01" min="0" oninput="calcExpTotal()"></div>
+      <div class="fg"><label>Amount ($) * (before tax)</label><input type="number" id="expA" value="${amt}" step="0.01" oninput="expRateChanged()"></div>
+      <div class="fg"><label>Date *</label><input type="date" id="expD" value="${esc(e?e.date:today())}"></div>
+    </div>
+    <div class="fg-row">
+      <div class="fg"><label>GST (%)</label><input type="number" id="expGST" value="${e?(e.tax_gst_rate||0):(ci.tax_gst||0)}" step="0.01" min="0"></div>
+      <div class="fg"><label>PST (%)</label><input type="number" id="expPST" value="${e?(e.tax_pst_rate||0):(ci.tax_pst||0)}" step="0.01" min="0"></div>
+      <div class="fg"><label>HST (%)</label><input type="number" id="expHST" value="${hstR}" step="0.01" min="0" oninput="expRateChanged()"></div>
+      <div class="fg"><label>HST ($)</label><input type="number" id="expHSTAmt" value="${id?Number(hst).toFixed(2):(Math.round(amt*hstR)/100).toFixed(2)}" step="0.01" min="0" oninput="calcExpTotal()"></div>
     </div>
     <div id="expTotalArea"></div>
-    <div class="fg"><label>Note</label><input id="expNote"></div>
-    <div class="fg"><label>Receipts</label>
+    <details class="fg" id="expItemsBox" ${_expItems.length?'open':''}><summary style="cursor:pointer;font-weight:bold;font-size:.9em">📋 품목 <span id="expItemsN"></span> <span style="font-weight:normal;color:var(--text-muted)">(선택 · 기록용, 세금 계산에는 쓰지 않음)</span></summary><div id="expItems" style="margin-top:6px"></div></details>
+    <div class="fg"><label>Note</label><input id="expNote" value="${esc(e?e.note:'')}"></div>
+    <div class="fg"><label>Receipts (${_expReceipts.length})</label>
       <div style="display:flex;gap:8px;align-items:center">
-        <input id="expReceipt" readonly placeholder="No files selected" style="flex:1;background:#F0EDE6">
+        <input id="expReceipt" readonly value="${esc(_expReceipts.map(f=>f.filename).join(', '))}" placeholder="No files selected" style="flex:1;background:#F0EDE6">
+        ${_expReceipts.length?`<button class="btn gray" onclick="openExpReceipts()" title="영수증 사진 열기">🧾 보기</button>`:''}
         <button class="btn" onclick="uploadExpReceipt()">📎 Upload</button>
       </div>
     </div>
-    <input type="hidden" id="expReceiptPath" value="">
-    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">Cancel</button><button class="btn red" onclick="saveExpense()">Save</button></div>`);
-  calcExpTotal();
-};
+    <input type="hidden" id="expReceiptPath" value="${esc(e?(e.receipt_path||''):'')}">
+    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">Cancel</button><button class="btn red" onclick="saveExpense(${id||0})">Save</button></div>`,'modal-lg');
+  renderExpItems();calcExpTotal();
+}
+window.addExpense=()=>openExpenseModal(0);
+window.editExpense=id=>openExpenseModal(id);
+window.openExpReceipts=async()=>{for(const f of _expReceipts){const r=await api.openReceipt(f.path);if(!r.ok){alert(r.error);break;}}};
 
-let _expReceipts=[];
 window.uploadExpReceipt=async()=>{
   const expName=$('#expN')?.value?.trim()||'receipt';
   const expDate=$('#expD')?.value||today();
@@ -1278,69 +1289,61 @@ window.uploadExpReceipt=async()=>{
   }
 };
 
-// 수정 화면에서는 저장된 HST 금액(영수증 기준)을 그대로 유지하고, 금액이나 세율을 바꿀 때만 다시 계산합니다.
-let _expHstFixed=null;
-window.calcExpTotal=(userChanged)=>{
-  if(userChanged)_expHstFixed=null;
-  const amt=parseFloat($('#expA')?.value)||0;
-  const hstR=parseFloat($('#expHST')?.value)||0;
-  const hstAmt=_expHstFixed!=null?_expHstFixed:amt*hstR/100;
-  const total=amt+hstAmt;
+// HST %나 금액을 바꾸면 HST 금액을 세전 금액 × 세율로 다시 계산합니다. HST 금액은 직접 고칠 수도 있습니다.
+window.expRateChanged=()=>{
+  const amt=parseFloat($('#expA')?.value)||0,r=parseFloat($('#expHST')?.value)||0;
+  $('#expHSTAmt').value=(Math.round(amt*r)/100).toFixed(2);calcExpTotal();
+};
+window.calcExpTotal=()=>{
+  const amt=parseFloat($('#expA')?.value)||0,hst=parseFloat($('#expHSTAmt')?.value)||0;
   const el=$('#expTotalArea');
-  if(el)el.innerHTML=`<div class="sale-items-total" style="margin-bottom:8px">Amount: ${fC(amt)}${hstAmt>0?` + HST${_expHstFixed!=null?' (저장된 금액)':` ${hstR}%`}: ${fC(hstAmt)}`:''} = <strong>Total: ${fC(total)}</strong></div>`;
+  if(el)el.innerHTML=`<div class="sale-items-total" style="margin-bottom:8px">Amount: ${fC(amt)}${hst>0?` + HST: ${fC(hst)}`:''} = <strong>Total: ${fC(r2(amt+hst))}</strong></div>`;
+  expItemsSum();
 };
 
-window.saveExpense=async()=>{
+function renderExpItems(){
+  const box=$('#expItems');if(!box)return;
+  const n=$('#expItemsN');if(n)n.textContent=_expItems.length?`${_expItems.length}줄`:'';
+  box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:70px">수량</th><th style="width:90px">단가</th><th style="width:95px">금액</th><th style="width:40px"></th></tr>
+    ${_expItems.length?'':'<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">품목이 없습니다. 필요하면 줄을 추가하세요.</td></tr>'}
+    ${_expItems.map((it,k)=>`<tr>
+      <td>${k+1}</td>
+      <td><input value="${esc(it.description)}" oninput="expItemSet(${k},'description',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><input type="number" step="0.01" value="${it.qty}" oninput="expItemSet(${k},'qty',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><input type="number" step="0.01" value="${it.unit_price}" oninput="expItemSet(${k},'unit_price',this.value)" style="padding:4px;width:100%;box-sizing:border-box" id="expIU${k}"></td>
+      <td><input type="number" step="0.01" value="${it.amount}" oninput="expItemSet(${k},'amount',this.value)" style="padding:4px;width:100%;box-sizing:border-box" id="expIA${k}"></td>
+      <td><button class="act-btn del" onclick="expItemDel(${k})" title="줄 삭제">✕</button></td>
+    </tr>`).join('')}</table></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:.85em">
+      <span id="expItemsSum"></span>
+      <button class="act-btn" onclick="expItemAdd()">+ 줄 추가</button>
+    </div>`;
+  expItemsSum();
+}
+// 수량이나 단가를 바꾸면 금액을, 금액을 바꾸면 단가를 다시 계산합니다. (표를 다시 그리지 않아 입력 중 커서가 유지됩니다)
+window.expItemSet=(k,f,v)=>{
+  const it=_expItems[k];if(!it)return;
+  if(f==='description'){it.description=v;return;}
+  it[f]=r2(v);
+  if(f==='qty'||f==='unit_price'){it.amount=r2((Number(it.qty)||0)*(Number(it.unit_price)||0));const a=$('#expIA'+k);if(a)a.value=it.amount;}
+  else if(f==='amount'&&it.qty){it.unit_price=r2(it.amount/it.qty);const u=$('#expIU'+k);if(u)u.value=it.unit_price;}
+  expItemsSum();
+};
+window.expItemAdd=()=>{_expItems.push({description:'',qty:1,unit_price:0,amount:0,taxable:0,hst:0});const b=$('#expItemsBox');if(b)b.open=true;renderExpItems();const i=document.querySelectorAll('#expItems input[oninput*="description"]');if(i.length)i[i.length-1].focus();};
+window.expItemDel=k=>{_expItems.splice(k,1);renderExpItems();};
+function expItemsSum(){
+  const el=$('#expItemsSum');if(!el)return;
+  if(!_expItems.length){el.innerHTML='';return;}
+  const sum=r2(_expItems.reduce((s,i)=>s+(Number(i.amount)||0),0)),amt=parseFloat($('#expA')?.value)||0,diff=r2(sum-amt);
+  el.innerHTML=`라인 합계 <strong>${fC(sum)}</strong>${Math.abs(diff)>0.005?` · Amount와 <span class="text-red">${fC(diff)}</span> 차이 (할인이나 빠진 줄) <button class="act-btn" onclick="expUseLineSum()">Amount를 라인 합계로</button>`:' · <span class="text-green">✔ Amount와 같음</span>'}`;
+}
+window.expUseLineSum=()=>{$('#expA').value=r2(_expItems.reduce((s,i)=>s+(Number(i.amount)||0),0)).toFixed(2);expRateChanged();};
+
+window.saveExpense=async(id)=>{
   if(!validate([{id:'expN',label:'Name',type:'required'},{id:'expA',label:'Amount',type:'number',min:0},{id:'expD',label:'Date',type:'date'}]))return;
-  const amt=parseFloat($('#expA').value)||0;
-  const gstR=parseFloat($('#expGST')?.value)||0;
-  const pstR=parseFloat($('#expPST')?.value)||0;
-  const hstR=parseFloat($('#expHST')?.value)||0;
-  const hstAmt=amt*hstR/100;
-  await apiRun("INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-    [$('#expN').value.trim(),amt,$('#expD').value,$('#expNote').value,$('#expReceiptPath').value||'',0,0,hstAmt,gstR,pstR,hstR]);
-  closeM();refreshExp(1);
-};
-
-window.editExpense=async(id)=>{
-  const e=(await apiQuery("SELECT * FROM expenses WHERE id=?",[id])).data[0];
-  _expHstFixed=e.tax_hst||0;
-  const itemCnt=(await apiQuery("SELECT COUNT(*) c FROM expense_items WHERE expense_id=?",[id])).data[0]?.c||0;
-  _expReceipts=e.receipt_path?e.receipt_path.split('|').filter(p=>p).map(p=>({path:p,filename:p.split(/[\\/]/).pop()})):[];
-  const displayNames=_expReceipts.map(f=>f.filename).join(', ');
-  openM(`<h3>Edit Expense</h3>
-    <div class="fg"><label>Expense Name *</label><input id="expN" value="${esc(e.name)}"></div>
-    <div class="fg"><label>Amount ($) * (before tax)</label><input type="number" id="expA" value="${e.amount}" step="0.01" oninput="calcExpTotal(true)"></div>
-    <div class="fg"><label>Date *</label><input type="date" id="expD" value="${esc(e.date)}"></div>
-    <div class="fg-row">
-      <div class="fg"><label>GST (%)</label><input type="number" id="expGST" value="${e.tax_gst_rate||0}" step="0.01" min="0"></div>
-      <div class="fg"><label>PST (%)</label><input type="number" id="expPST" value="${e.tax_pst_rate||0}" step="0.01" min="0"></div>
-      <div class="fg"><label>HST (%) — applied</label><input type="number" id="expHST" value="${e.tax_hst_rate||0}" step="0.01" min="0" oninput="calcExpTotal(true)"></div>
-    </div>
-    <div id="expTotalArea"></div>
-    ${itemCnt?`<div class="info-box" style="font-size:.85em">📋 영수증 품목 ${itemCnt}줄이 연결되어 있습니다. 금액이나 HST %를 바꾸지 않으면 저장된 HST 금액을 그대로 유지합니다. <button class="act-btn" onclick="viewExpItems(${id})">품목 보기</button></div>`:''}
-    <div class="fg"><label>Note</label><input id="expNote" value="${esc(e.note)}"></div>
-    <div class="fg"><label>Receipts (${_expReceipts.length})</label>
-      <div style="display:flex;gap:8px;align-items:center">
-        <input id="expReceipt" readonly value="${esc(displayNames)}" style="flex:1;background:#F0EDE6">
-        <button class="btn" onclick="uploadExpReceipt()">📎 Upload</button>
-      </div>
-    </div>
-    <input type="hidden" id="expReceiptPath" value="${esc(e.receipt_path||'')}">
-    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">Cancel</button><button class="btn red" onclick="updateExpense(${id})">Save</button></div>`);
-  calcExpTotal();
-};
-
-window.updateExpense=async(id)=>{
-  if(!validate([{id:'expN',label:'Name',type:'required'},{id:'expA',label:'Amount',type:'number',min:0},{id:'expD',label:'Date',type:'date'}]))return;
-  const amt=parseFloat($('#expA').value)||0;
-  const gstR=parseFloat($('#expGST')?.value)||0;
-  const pstR=parseFloat($('#expPST')?.value)||0;
-  const hstR=parseFloat($('#expHST')?.value)||0;
-  const hstAmt=_expHstFixed!=null?_expHstFixed:Math.round(amt*hstR)/100;
-  _expHstFixed=null;
-  await apiRun("UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=? WHERE id=?",
-    [$('#expN').value.trim(),amt,$('#expD').value,$('#expNote').value,$('#expReceiptPath').value||'',0,0,hstAmt,gstR,pstR,hstR,id]);
+  const r=await api.saveExpense({id,name:$('#expN').value,amount:$('#expA').value,date:$('#expD').value,note:$('#expNote').value,receiptPath:$('#expReceiptPath').value||'',
+    gstRate:$('#expGST').value,pstRate:$('#expPST').value,hstRate:$('#expHST').value,hst:$('#expHSTAmt').value,items:_expItems});
+  if(!r.ok){showInlineErr(esc(r.error||'저장하지 못했습니다'));return;}
   closeM();refreshExp(1);
 };
 
@@ -1953,6 +1956,10 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
         <button class="btn gray" onclick="exportConn()" title="직원 컴퓨터에서 연결 설정을 한 번에 불러올 수 있는 파일을 만듭니다">직원 컴퓨터용 연결 파일 만들기</button>
       </div><div id="connMsg"></div>
     </div>
+    <div class="card" style="max-width:700px;margin-bottom:20px"><h3>📊 Supabase 사용량 <span style="font-weight:normal;font-size:.75em;color:var(--text-muted)">(무료 플랜 한도 기준)</span></h3>
+      <div id="usageBox">${online?'<div style="color:var(--text-muted)">불러오는 중...</div>':'<div style="color:var(--text-muted)">온라인일 때 확인할 수 있습니다.</div>'}</div>
+      ${online?'<div style="text-align:right;margin-top:8px"><button class="btn gray" onclick="loadUsage()">🔄 새로 고침</button></div>':''}
+    </div>
     <div class="card" style="max-width:700px;margin-bottom:20px"><h3>💾 로컬 자동 백업</h3>
       <div class="info-box" style="font-size:.85em">데이터는 Supabase에 저장되고, 만약을 대비해 아래 폴더에도 자동으로 사본을 저장합니다. (로그인할 때, 30분마다, 앱을 닫을 때)<br>
         인터넷이 끊기면 이 사본을 <strong>보기 전용</strong>으로 열 수 있습니다. 날짜별 사본은 14일치를 보관하고, 영수증 사진도 함께 저장합니다.</div>
@@ -1972,7 +1979,26 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
       <button class="btn green" onclick="doImportOld()" ${online&&c&&!(c.catalog||c.customers||c.orders||c.materials||c.expenses)?'':'disabled'}>📥 파일 선택해서 가져오기</button>
       <div id="impMsg"></div>
     </div>`;
+  if(online)loadUsage();
 }
+const fBytes=b=>b>=1024*1024*1024?(b/1024/1024/1024).toFixed(2)+' GB':b>=1024*1024?(b/1024/1024).toFixed(1)+' MB':Math.round(b/1024)+' KB';
+function usageBar(label,used,limit,extra){
+  const pct=Math.min(100,used/limit*100),col=pct>=90?'#C0392B':pct>=75?'#E67E22':'#27AE60';
+  return `<div style="margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:.9em"><span><strong>${label}</strong></span><span>${fBytes(used)} / ${fBytes(limit)} (${pct.toFixed(1)}%)</span></div>
+    <div style="height:12px;background:#ECEFF1;border-radius:6px;overflow:hidden;margin-top:4px"><div style="height:100%;width:${Math.max(pct,0.5)}%;background:${col}"></div></div>
+    ${extra?`<div style="font-size:.8em;color:var(--text-muted);margin-top:3px">${extra}</div>`:''}</div>`;
+}
+window.loadUsage=async()=>{
+  const box=$('#usageBox');if(!box)return;
+  const u=await api.cloudUsage();
+  if(!u.ok){box.innerHTML=`<div class="info-box warn" style="font-size:.85em">${esc(u.error)}</div>`;return;}
+  const avg=u.receiptCount?u.receiptBytes/u.receiptCount:0;
+  const left=avg?Math.max(0,Math.floor((u.storageLimit-u.storageBytes)/avg)):0;
+  box.innerHTML=usageBar('🗄 데이터베이스',u.dbBytes,u.dbLimit,'거래처, 제품, PO, Expense 등 모든 기록')+
+    usageBar('🧾 영수증 사진',u.storageBytes,u.storageLimit,`사진 ${fN(u.receiptCount)}장${avg?` · 평균 ${fBytes(avg)}/장 · 지금 크기로 약 ${fN(left)}장 더 저장 가능`:''}`)+
+    `<div style="font-size:.78em;color:var(--text-muted)">${esc(fTime(u.at))} 기준, 앱이 DB에서 직접 계산한 값입니다. Supabase 대시보드의 Usage 화면은 몇 시간 단위로 갱신되어 조금 다를 수 있습니다.</div>`+
+    (u.storageBytes/u.storageLimit>=0.8||u.dbBytes/u.dbLimit>=0.8?'<div class="info-box warn" style="font-size:.85em;margin-top:8px">⚠️ 무료 한도의 80%를 넘었습니다. 유료 플랜(월 $25)으로 바꾸거나 오래된 사진 정리를 준비하세요. (영수증은 6년 보관 의무가 있으니 지우기 전에 로컬 백업을 확인하세요)</div>':'');
+};
 window.doBackup=async()=>{
   const m=$('#bkMsg');if(m)m.innerHTML='<div class="info-box" style="margin-top:8px">백업하는 중... (처음에는 영수증 사진을 내려받느라 시간이 걸릴 수 있습니다)</div>';
   const r=await api.backupNow();

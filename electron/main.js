@@ -8,6 +8,7 @@ const cloud = require('./cloud');
 const sync = require('./sync');
 const svc = require('./po-service');
 const rai = require('./receipt-ai');
+const imgu = require('./image-util');
 
 let win;
 const userDataDir = app.getPath('userData');
@@ -187,6 +188,7 @@ ipcMain.handle('payment-add', (e, poId, amount, date, note) => svcCall(() => svc
 ipcMain.handle('payment-delete', (e, poId, logId) => svcCall(() => svc.deletePayment(needDb(), poId, logId)));
 ipcMain.handle('customer-peek-id', (e, type) => svcCall(async () => ({ ok: true, custId: await svc.peekCustId(needDb(), type) })));
 ipcMain.handle('customer-add', (e, data) => svcCall(() => svc.addCustomer(needDb(), data)));
+ipcMain.handle('expense-save', (e, data) => svcCall(() => svc.saveExpense(needDb(), data)));
 ipcMain.handle('material-adjust', (e, id, type, qty) => svcCall(() => svc.adjustMaterial(needDb(), id, type, qty)));
 
 
@@ -205,29 +207,57 @@ function checkStoragePath(p) {
 const cachePath = p => path.join(CACHE_DIR, ...checkStoragePath(p).split('/'));
 const backupPhotoPath = p => path.join(cloud.backupDir(), 'receipts', ...checkStoragePath(p).split('/'));
 
-// 사진이 크면 줄여서 JPEG로 바꿉니다. (Storage 용량 1GB 절약 + Azure 4MB 제한)
+// 사진을 줄여서 JPEG로 바꿉니다. (짧은 변 1200px 이하: Storage 용량 절약 + Azure 4MB 제한)
 // PDF, HEIC, TIFF는 그대로 둡니다.
+const NO_SHRINK = ['.pdf', '.heic', '.heif', '.tif', '.tiff', '.gif'];
 function shrinkImage(buf, ext) {
-  if (['.pdf', '.heic', '.heif', '.tif', '.tiff', '.gif'].includes(ext)) return { buf, ext };
+  if (NO_SHRINK.includes(ext)) return { buf, ext };
   const img = nativeImage.createFromBuffer(buf);
   if (img.isEmpty()) return { buf, ext };
   const { width, height } = img.getSize();
-  const maxDim = Math.max(width, height);
-  if (buf.length <= 1.5 * 1024 * 1024 && maxDim <= 2400) return { buf, ext };
-  const scale = Math.min(1, 2400 / maxDim);
-  let out = img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }).toJPEG(85);
-  if (out.length > rai.MAX_UPLOAD_BYTES) out = img.resize({ width: Math.round(width * scale * 0.7), quality: 'good' }).toJPEG(75);
+  const t = imgu.fitSize(width, height);
+  if (t.width === width && buf.length <= 600 * 1024 && /\.jpe?g$/.test(ext)) return { buf, ext };
+  let out = (t.width === width ? img : img.resize({ width: t.width, height: t.height, quality: 'best' })).toJPEG(80);
+  if (out.length > rai.MAX_UPLOAD_BYTES) out = img.resize({ width: Math.round(t.width * 0.7), quality: 'good' }).toJPEG(70);
   return { buf: out, ext: '.jpg' };
 }
 
-// 파일 하나를 줄여서 Storage에 올리고, 열어 보기용 캐시에도 저장합니다.
-async function uploadReceiptFile(src, name, date) {
-  const { buf, ext } = shrinkImage(fs.readFileSync(src), path.extname(src).toLowerCase());
-  const sp = cloud.storagePathFor(name, ext, date);
-  await cloud.uploadBuffer(sp, buf, ext);
-  try { fs.mkdirSync(path.dirname(cachePath(sp)), { recursive: true }); fs.writeFileSync(cachePath(sp), buf); } catch (_) { }
-  return { path: sp, buf, ext };
+// 긴 영수증: 여러 장을 위에서부터 이어 붙여 JPEG 한 장으로 만듭니다. (보이지 않는 창의 canvas 사용)
+async function stitchImages(files) {
+  const imgs = files.map(f => {
+    const ext = path.extname(f).toLowerCase();
+    if (NO_SHRINK.includes(ext)) throw new Error(`이 형식은 합칠 수 없습니다: ${path.basename(f)} (JPG나 PNG만 가능)`);
+    const im = nativeImage.createFromPath(f);
+    if (im.isEmpty()) throw new Error(`사진을 읽지 못했습니다: ${path.basename(f)}`);
+    return im;
+  });
+  const layout = imgu.stitchLayout(imgs.map(im => im.getSize()));
+  const parts = imgs.map((im, k) => ({ src: im.resize({ width: layout.width, height: layout.rects[k].height, quality: 'best' }).toDataURL(), y: layout.rects[k].y, h: layout.rects[k].height }));
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
+  try {
+    await w.loadURL('about:blank');
+    const dataUrl = await w.webContents.executeJavaScript(`(async () => {
+      const L = ${JSON.stringify({ width: layout.width, height: layout.height, parts })};
+      const cv = document.createElement('canvas'); cv.width = L.width; cv.height = L.height;
+      const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, L.width, L.height);
+      for (const p of L.parts) { const im = new Image(); im.src = p.src; await im.decode(); g.drawImage(im, 0, p.y, L.width, p.h); }
+      let q = 0.8, u = cv.toDataURL('image/jpeg', q);
+      while (u.length * 0.75 > ${Math.floor(3.8 * 1024 * 1024)} && q > 0.4) { q -= 0.15; u = cv.toDataURL('image/jpeg', q); }
+      return u;
+    })()`);
+    return Buffer.from(dataUrl.split(',')[1], 'base64');
+  } finally { w.destroy(); }
 }
+
+// 사진을 Storage에 올리고, 열어 보기용 캐시에도 저장합니다.
+async function uploadReceiptBuffer(raw, ext, name, date, shrink = true) {
+  const { buf, ext: e2 } = shrink ? shrinkImage(raw, ext) : { buf: raw, ext };
+  const sp = cloud.storagePathFor(name, e2, date);
+  await cloud.uploadBuffer(sp, buf, e2);
+  try { fs.mkdirSync(path.dirname(cachePath(sp)), { recursive: true }); fs.writeFileSync(cachePath(sp), buf); } catch (_) { }
+  return { path: sp, buf, ext: e2 };
+}
+const uploadReceiptFile = (src, name, date) => uploadReceiptBuffer(fs.readFileSync(src), path.extname(src).toLowerCase(), name, date);
 
 // Expense에 영수증 첨부: 파일을 골라 바로 올립니다.
 ipcMain.handle('upload-receipt', async (e, expName, expDate) => {
@@ -293,17 +323,24 @@ ipcMain.handle('mobile-qr', async () => {
 
 function sendProgress(p) { if (win && !win.isDestroyed()) win.webContents.send('ai-progress', p); }
 
-// 파일 하나 처리: Storage에 올리고, 초안을 만들고, 서버 함수로 인식합니다.
-async function processReceiptFile(src) {
+// 영수증 하나 처리: Storage에 올리고, 초안을 만들고, 서버 함수로 인식합니다.
+// files가 여러 개면 긴 영수증으로 보고 위에서부터 이어 붙여 한 장으로 만듭니다.
+async function processReceipt(files) {
   const db = needOnline();
-  const orig = fs.readFileSync(src);
-  const hash = crypto.createHash('sha1').update(orig).digest('hex');
+  const h = crypto.createHash('sha1');
+  for (const f of files) h.update(fs.readFileSync(f));
+  const hash = h.digest('hex');
   if (await db.one('SELECT id FROM expense_drafts WHERE file_hash=?', [hash])) return { skipped: 'duplicate' };
-  const u = await uploadReceiptFile(src, path.basename(src, path.extname(src)), localDate());
+  const first = files[0];
+  const baseName = path.basename(first, path.extname(first));
+  const u = files.length > 1
+    ? await uploadReceiptBuffer(await stitchImages(files), '.jpg', baseName, localDate(), false)
+    : await uploadReceiptFile(first, baseName, localDate());
+  const sourceName = files.length > 1 ? `${path.basename(first)} 외 ${files.length - 1}장 (긴 영수증)` : path.basename(first);
   let draftId;
   try {
     draftId = (await db.one('INSERT INTO expense_drafts (file_rel,file_hash,source_name,date,created_by) VALUES (?,?,?,?,?) RETURNING id',
-      [u.path, hash, path.basename(src), localDate(), (cloud.getUser() || {}).email || ''])).id;
+      [u.path, hash, sourceName, localDate(), (cloud.getUser() || {}).email || ''])).id;
   } catch (err) {
     await cloud.removeObjects([u.path]).catch(() => { });
     if (/duplicate key|unique/i.test(err.message)) return { skipped: 'duplicate' }; // 다른 기기에서 같은 사진을 동시에 올린 경우
@@ -333,13 +370,26 @@ ipcMain.handle('ai-import-files', async () => {
     needOnline();
     const r = await dialog.showOpenDialog(win, { filters: [{ name: 'Receipts', extensions: IMG_EXT.filter(x => x !== '.gif').map(x => x.slice(1)) }], properties: ['openFile', 'multiSelections'] });
     if (r.canceled || !r.filePaths.length) return { ok: false, error: 'Cancelled' };
-    const res = { processed: 0, duplicates: 0, errors: 0 };
-    for (let i = 0; i < r.filePaths.length; i++) {
-      sendProgress({ done: i, total: r.filePaths.length, current: path.basename(r.filePaths[i]) });
-      const x = await processReceiptFile(r.filePaths[i]);
+    // 여러 장을 골랐으면 각각 다른 영수증인지, 긴 영수증 하나를 나눠 찍은 것인지 묻습니다.
+    let groups = r.filePaths.map(f => [f]);
+    if (r.filePaths.length > 1) {
+      const sorted = [...r.filePaths].sort((a, b) => path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true }));
+      const c = await dialog.showMessageBox(win, {
+        type: 'question', title: '영수증 자동 입력',
+        message: `사진 ${r.filePaths.length}장을 골랐습니다. 어떻게 처리할까요?`,
+        detail: '긴 영수증 하나를 나눠 찍었다면 [한 영수증으로 합치기]를 누르세요. 파일 이름 순서대로 위에서부터 이어 붙입니다.\n(찍을 때 앞 사진과 겹치는 줄이 없어야 품목이 두 번 잡히지 않습니다)',
+        buttons: ['각각 다른 영수증', '한 영수증으로 합치기', '취소'], defaultId: 0, cancelId: 2, noLink: true
+      });
+      if (c.response === 2) return { ok: false, error: 'Cancelled' };
+      if (c.response === 1) groups = [sorted];
+    }
+    const res = { processed: 0, duplicates: 0, errors: 0, merged: groups.length === 1 && groups[0].length > 1 ? groups[0].length : 0 };
+    for (let i = 0; i < groups.length; i++) {
+      sendProgress({ done: i, total: groups.length, current: groups[i].length > 1 ? `${groups[i].length}장 합치는 중` : path.basename(groups[i][0]) });
+      const x = await processReceipt(groups[i]);
       if (x.skipped) res.duplicates++; else { res.processed++; if (x.error) res.errors++; }
     }
-    sendProgress({ done: r.filePaths.length, total: r.filePaths.length, current: '' });
+    sendProgress({ done: groups.length, total: groups.length, current: '' });
     return { ok: true, ...res };
   } catch (err) { sendProgress({ done: 1, total: 1, current: '' }); return { ok: false, error: friendlyError(err) }; }
 });
@@ -363,11 +413,10 @@ ipcMain.handle('ai-drafts-list', () => svcCall(async () => {
 // 초안 저장 → Expense 생성 (DB 함수 save_receipt_draft가 한 번에 처리합니다)
 ipcMain.handle('ai-draft-save', (e, id, d) => svcCall(async () => {
   const tax = Math.round((Number(d.tax) || 0) * 100) / 100;
-  // 품목 라인: 화면에서 고친 값을 받아 HST를 과세 라인 비율로 다시 나눕니다. (합계가 영수증 HST와 같아지도록)
-  const lines = rai.allocateTax((Array.isArray(d.items) ? d.items : [])
-    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unitPrice: Number(i.unitPrice) || 0, amount: Math.round((Number(i.amount) || 0) * 100) / 100, taxable: !!i.taxable }))
-    .filter(i => i.description || i.amount), tax);
-  const items = lines.map(l => ({ description: l.description, qty: l.qty, unit_price: l.unitPrice, amount: l.amount, taxable: l.taxable ? 1 : 0, hst: l.hst }));
+  // 품목 라인은 '무엇을 샀는지' 기록용입니다. 세금은 영수증의 HST 총액만 씁니다. (라인별 HST는 나누지 않음)
+  const items = (Array.isArray(d.items) ? d.items : [])
+    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unit_price: Number(i.unitPrice) || 0, amount: Math.round((Number(i.amount) || 0) * 100) / 100, taxable: 0, hst: 0 }))
+    .filter(i => i.description || i.amount);
   const r = await needOnline().one('SELECT save_receipt_draft(?,?,?,?,?,?,?,CAST(? AS JSONB)) AS expense_id',
     [id, String(d.name || '').trim(), d.date || '', Math.round((Number(d.amount) || 0) * 100) / 100, Number(d.hstRate) || 0, tax, d.note || '', JSON.stringify(items)]);
   return { ok: true, expenseId: Number(r.expense_id) };
@@ -777,6 +826,22 @@ ipcMain.handle('backup-open-dir', async () => {
   fs.mkdirSync(cloud.backupDir(), { recursive: true });
   const err = await shell.openPath(cloud.backupDir());
   return err ? { ok: false, error: err } : { ok: true };
+});
+
+// Supabase 사용량 (DB 크기, 사진 저장소). 무료 플랜 한도와 비교해서 보여 줍니다.
+const FREE_DB_BYTES = 500 * 1024 * 1024;
+const FREE_STORAGE_BYTES = 1024 * 1024 * 1024;
+ipcMain.handle('cloud-usage', async () => {
+  try {
+    const db = needOnline();
+    const r = await db.one('SELECT app_usage() AS u');
+    const u = typeof r.u === 'string' ? JSON.parse(r.u) : r.u;
+    return { ok: true, dbBytes: Number(u.db_bytes) || 0, storageBytes: Number(u.storage_bytes) || 0, receiptBytes: Number(u.receipt_bytes) || 0,
+      receiptCount: Number(u.storage_count) || 0, dbLimit: FREE_DB_BYTES, storageLimit: FREE_STORAGE_BYTES, at: new Date().toISOString() };
+  } catch (err) {
+    if (/app_usage.*does not exist|function app_usage/i.test(err.message)) return { ok: false, error: '사용량 함수가 없습니다. Supabase SQL Editor에서 최신 setup.sql을 한 번 더 실행하세요.' };
+    return { ok: false, error: friendlyError(err) };
+  }
 });
 
 // 데이터 현황 (설정 화면)

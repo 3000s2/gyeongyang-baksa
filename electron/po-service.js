@@ -144,4 +144,36 @@ async function addCustomer(db, data) {
   });
 }
 
-module.exports = { peekCustId, addCustomer, round2, calcTotals, recalcPayment, savePO, deletePO, addPayment, deletePayment, adjustMaterial };
+// Expense 저장 (새로 만들기 또는 수정) + 영수증 품목 라인을 한 번에 바꿉니다. (중간에 실패하면 모두 취소)
+// 품목은 '무엇을 샀는지' 기록용이고, 세금은 hst(영수증의 HST 총액)만 씁니다.
+async function saveExpense(db, d) {
+  const name = String(d.name || '').trim();
+  if (!name) throw new Error('Expense 이름을 입력하세요.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date || ''))) throw new Error('날짜를 입력하세요.');
+  const amount = round2(d.amount);
+  if (!(amount >= 0)) throw new Error('금액을 확인하세요.');
+  const hst = round2(d.hst);
+  if (!(hst >= 0)) throw new Error('HST 금액을 확인하세요.');
+  const items = (Array.isArray(d.items) ? d.items : [])
+    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unit_price: round2(i.unit_price ?? i.unitPrice), amount: round2(i.amount), taxable: i.taxable ? 1 : 0, hst: round2(i.hst) }))
+    .filter(i => i.description || i.amount);
+  const vals = [name, amount, d.date, d.note || '', d.receiptPath || '', 0, 0, hst, Number(d.gstRate) || 0, Number(d.pstRate) || 0, Number(d.hstRate) || 0];
+  const id = await db.tx(async (t) => {
+    let eid = Number(d.id) || 0;
+    if (eid) {
+      const r = await t.run('UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=? WHERE id=?', [...vals, eid]);
+      if (!r.changes) throw new Error('Expense를 찾지 못했습니다. (다른 컴퓨터에서 지웠을 수 있습니다)');
+      await t.run('DELETE FROM expense_items WHERE expense_id=?', [eid]);
+    } else {
+      eid = Number((await t.one('INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id', vals)).id);
+    }
+    for (let k = 0; k < items.length; k++) {
+      const i = items[k];
+      await t.run('INSERT INTO expense_items (expense_id,line_no,description,qty,unit_price,amount,taxable,hst) VALUES (?,?,?,?,?,?,?,?)', [eid, k + 1, i.description, i.qty, i.unit_price, i.amount, i.taxable, i.hst]);
+    }
+    return eid;
+  });
+  return { ok: true, id, items: items.length };
+}
+
+module.exports = { peekCustId, addCustomer, round2, calcTotals, recalcPayment, savePO, deletePO, addPayment, deletePayment, adjustMaterial, saveExpense };

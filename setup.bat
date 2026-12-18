@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   My Business Doctor v5.1 - Setup
+echo   My Business Doctor v5.3 - Setup
 echo ============================================
 echo.
 echo Installing dependencies...

@@ -2,43 +2,26 @@
 
 export const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 
-// electron/receipt-ai.js의 allocateTax와 같은 규칙입니다. (테스트가 결과가 같은지 확인합니다)
-// 영수증 HST 총액을 과세 라인의 금액 비율로 나누고, 반올림 차이는 마지막 과세 라인에 더합니다.
-export function allocateTax(items, totalTax) {
-  totalTax = round2(totalTax);
-  const out = items.map(i => ({ ...i, hst: 0 }));
-  const taxable = out.filter(i => i.taxable && i.amount > 0);
-  const base = taxable.reduce((s, i) => s + i.amount, 0);
-  if (!(totalTax > 0) || !(base > 0)) return out;
-  let used = 0;
-  taxable.forEach((i, idx) => {
-    if (idx === taxable.length - 1) i.hst = round2(totalTax - used);
-    else { i.hst = round2(totalTax * i.amount / base); used = round2(used + i.hst); }
-  });
-  return out;
-}
-
-// HST %를 바꿨을 때의 HST 금액: 품목이 있으면 과세 라인 합계에, 없으면 세전 금액에 세율을 곱합니다.
-export function taxFromRate(items, subtotal, rate) {
-  const base = items.length ? items.filter(i => i.taxable).reduce((s, i) => s + (Number(i.amount) || 0), 0) : (Number(subtotal) || 0);
-  return Math.round(base * (Number(rate) || 0)) / 100;
+// HST %를 바꿨을 때의 HST 금액: 세전 금액 × 세율
+export function taxFromRate(subtotal, rate) {
+  return Math.round((Number(subtotal) || 0) * (Number(rate) || 0)) / 100;
 }
 
 // save_receipt_draft(DB 함수)에 넘길 값. 컴퓨터 앱(electron/main.js의 ai-draft-save)과 같은 형식입니다.
+// 품목 라인은 '무엇을 샀는지' 기록용이고, 세금은 영수증의 HST 총액만 씁니다. (라인별 HST는 나누지 않음)
 export function buildSaveParams(draftId, f) {
-  const tax = round2(f.tax);
-  const lines = allocateTax((Array.isArray(f.items) ? f.items : [])
-    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unitPrice: Number(i.unitPrice) || 0, amount: round2(i.amount), taxable: !!i.taxable }))
-    .filter(i => i.description || i.amount), tax);
+  const items = (Array.isArray(f.items) ? f.items : [])
+    .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unit_price: Number(i.unitPrice) || 0, amount: round2(i.amount), taxable: 0, hst: 0 }))
+    .filter(i => i.description || i.amount);
   return {
     p_draft_id: Number(draftId),
     p_name: String(f.name || '').trim(),
     p_date: f.date || '',
     p_amount: round2(f.amount),
     p_hst_rate: Number(f.hstRate) || 0,
-    p_tax: tax,
+    p_tax: round2(f.tax),
     p_note: f.note || '',
-    p_items: lines.map(l => ({ description: l.description, qty: l.qty, unit_price: l.unitPrice, amount: l.amount, taxable: l.taxable ? 1 : 0, hst: l.hst }))
+    p_items: items
   };
 }
 
@@ -73,10 +56,32 @@ export function checkConfig(url, key) {
   return { url, key };
 }
 
-// 사진 크기 계산: 긴 변을 2400px 이하로 (Storage 용량과 Azure 4MB 제한)
-export function fitSize(w, h, max = 2400) {
-  const s = Math.min(1, max / Math.max(w, h));
-  return { width: Math.round(w * s), height: Math.round(h * s) };
+// 사진 크기 규칙 (컴퓨터 앱 electron/image-util.js와 같은 규칙입니다. 테스트가 결과를 비교합니다)
+// 짧은 변은 1200px 이하(글자를 읽기에 충분하고 용량을 크게 줄임), 긴 변은 Azure 제한인 10000px 이하.
+export const SHORT_MAX = 1200;
+export const LONG_MAX = 10000;
+export function fitSize(w, h, shortMax = SHORT_MAX, longMax = LONG_MAX) {
+  const s = Math.min(1, shortMax / Math.min(w, h), longMax / Math.max(w, h));
+  return { width: Math.max(1, Math.round(w * s)), height: Math.max(1, Math.round(h * s)) };
+}
+
+// 긴 영수증 여러 장을 위에서부터 이어 붙일 때의 배치.
+// 모든 사진을 같은 폭으로 맞추고(가장 넓은 사진 폭, 최대 1200px), 전체 높이가 10000px를 넘으면 전체를 줄입니다.
+export function stitchLayout(sizes, maxW = SHORT_MAX, maxH = LONG_MAX) {
+  if (!sizes.length) throw new Error('합칠 사진이 없습니다.');
+  let width = Math.min(maxW, Math.max(...sizes.map(s => s.width)));
+  const heights = w => sizes.map(s => Math.max(1, Math.round(s.height * w / s.width)));
+  let hs = heights(width);
+  let total = hs.reduce((a, b) => a + b, 0);
+  if (total > maxH) {
+    width = Math.max(1, Math.floor(width * maxH / total));
+    hs = heights(width);
+    total = hs.reduce((a, b) => a + b, 0);
+    while (total > maxH && width > 1) { width--; hs = heights(width); total = hs.reduce((a, b) => a + b, 0); }
+  }
+  let y = 0;
+  const rects = hs.map(h => { const r = { y, height: h }; y += h; return r; });
+  return { width, height: total, rects };
 }
 
 export const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

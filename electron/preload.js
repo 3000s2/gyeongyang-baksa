@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('api', {
   deletePayment: (poId, logId) => ipcRenderer.invoke('payment-delete', poId, logId),
   peekCustId: (type) => ipcRenderer.invoke('customer-peek-id', type),
   addCustomer: (data) => ipcRenderer.invoke('customer-add', data),
+  saveExpense: (data) => ipcRenderer.invoke('expense-save', data),
   adjustMaterial: (id, type, qty) => ipcRenderer.invoke('material-adjust', id, type, qty),
   // Supabase 연결 · 로그인
   appState: () => ipcRenderer.invoke('app-state'),
@@ -26,6 +27,7 @@ contextBridge.exposeInMainWorld('api', {
   onBackupStatus: (callback) => ipcRenderer.on('backup-status', (e, p) => callback(p)),
   importOldDb: () => ipcRenderer.invoke('import-old-db'),
   getDBInfo: () => ipcRenderer.invoke('db-info'),
+  cloudUsage: () => ipcRenderer.invoke('cloud-usage'),
   // 영수증
   uploadReceipt: (expName, expDate) => ipcRenderer.invoke('upload-receipt', expName, expDate),
   openReceipt: (storagePath) => ipcRenderer.invoke('open-receipt', storagePath),

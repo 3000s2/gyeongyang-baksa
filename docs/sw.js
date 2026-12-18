@@ -1,5 +1,5 @@
 // 앱 화면 파일을 저장해 두어 빨리 열리게 합니다. (데이터와 사진은 저장하지 않고 항상 Supabase에서 가져옵니다)
-const CACHE = 'gb-receipts-v1';
+const CACHE = 'gb-receipts-v2';
 const SHELL = ['./', './index.html', './app.js', './core.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

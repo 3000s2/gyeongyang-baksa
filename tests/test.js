@@ -1,5 +1,5 @@
 /**
- * 나만의 경영박사 v5.1 — Test Suite
+ * 나만의 경영박사 v5.3 — Test Suite
  *
  * Usage:
  *   npm test
@@ -203,6 +203,41 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
     await assertRejects(svc.adjustMaterial(db, mid, 'use', 20), /Not enough stock/);
     assertClose((await db.one('SELECT quantity FROM materials WHERE id=?', [mid])).quantity, 15, 0.001, 'unchanged');
     assertClose((await svc.adjustMaterial(db, mid, 'use', 15)).quantity, 0, 0.001, 'use all');
+  });
+
+  // ----------------------------------------------------------
+  section('Expense 저장 + 품목 수정 (po-service.saveExpense)');
+  await freshDb();
+  let expId;
+  await it('새 Expense와 품목 라인을 함께 저장 (빈 줄은 빠짐)', async () => {
+    const r = await svc.saveExpense(db, { name: ' Galleria ', amount: '24.68', date: '2026-12-16', hstRate: 13, hst: '0.37', note: 'n', receiptPath: '2026/12/a.jpg',
+      items: [{ description: 'TOFU', qty: 2, unit_price: 1.99, amount: 3.98 }, { description: '', amount: 0 }, { description: 'SOAP', qty: 1, unitPrice: 2.99, amount: 2.99 }] });
+    expId = r.id;
+    const e = await db.one('SELECT * FROM expenses WHERE id=?', [expId]);
+    assertEqual(e.name, 'Galleria', 'trim'); assertClose(e.tax_hst, 0.37, 1e-9, 'hst amount kept as entered'); assertEqual(e.receipt_path, '2026/12/a.jpg', 'receipt');
+    const it2 = await db.query('SELECT line_no,description,unit_price FROM expense_items WHERE expense_id=? ORDER BY line_no', [expId]);
+    assertEqual(it2.length, 2, 'lines'); assertEqual(it2[1].line_no, 2, 'renumbered'); assertClose(it2[1].unit_price, 2.99, 1e-9, 'unitPrice alias');
+  });
+  await it('수정하면 품목을 화면의 목록으로 바꿈 (고치기, 지우기, 추가)', async () => {
+    await svc.saveExpense(db, { id: expId, name: 'Galleria', amount: 30, date: '2026-12-16', hst: 0.37,
+      items: [{ description: 'TOFU x3', qty: 3, unit_price: 1.99, amount: 5.97 }, { description: 'KIMCHI', qty: 1, unit_price: 9.99, amount: 9.99 }, { description: 'RICE', qty: 1, unit_price: 14.04, amount: 14.04 }] });
+    const it2 = await db.query('SELECT description FROM expense_items WHERE expense_id=? ORDER BY line_no', [expId]);
+    assertEqual(it2.map(i => i.description).join(','), 'TOFU x3,KIMCHI,RICE', 'replaced');
+    assertEqual((await db.one('SELECT amount FROM expenses WHERE id=?', [expId])).amount, 30, 'amount');
+    await svc.saveExpense(db, { id: expId, name: 'Galleria', amount: 30, date: '2026-12-16', hst: 0.37, items: [] });
+    assertEqual(await count('expense_items', 'expense_id=?', [expId]), 0, 'all removed');
+  });
+  await it('잘못된 값이면 저장하지 않고 기존 품목도 그대로', async () => {
+    await svc.saveExpense(db, { id: expId, name: 'G', amount: 1, date: '2026-12-16', hst: 0, items: [{ description: 'A', amount: 1 }] });
+    await assertRejects(svc.saveExpense(db, { id: expId, name: ' ', amount: 1, date: '2026-12-16', items: [] }), /이름/);
+    await assertRejects(svc.saveExpense(db, { id: expId, name: 'G', amount: 1, date: '', items: [] }), /날짜/);
+    await assertRejects(svc.saveExpense(db, { id: expId, name: 'G', amount: -1, date: '2026-12-16', items: [] }), /금액/);
+    await assertRejects(svc.saveExpense(db, { id: 99999, name: 'G', amount: 1, date: '2026-12-16', items: [{ description: 'B', amount: 1 }] }), /찾지 못했습니다/);
+    assertEqual(await count('expense_items', 'expense_id=?', [expId]), 1, 'kept'); assertEqual(await count('expense_items'), 1, 'nothing for missing expense');
+  });
+  await it('화면은 Expense를 saveExpense로 저장 (SQL 직접 실행 안 함)', () => {
+    assert(/api\.saveExpense\(/.test(APP) && !/INSERT INTO expenses|UPDATE expenses SET/.test(APP), 'app.js');
+    assert(/window\.editExpense=id=>openExpenseModal\(id\)/.test(APP), 'edit opens modal with items');
   });
 
   // ----------------------------------------------------------
@@ -439,6 +474,22 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
   });
 
   // ----------------------------------------------------------
+  section('Supabase 사용량 함수 (app_usage)');
+  await it('DB 크기와 사진 용량·장수를 계산', async () => {
+    await freshDb();
+    const fnSql = SETUP.match(/CREATE OR REPLACE FUNCTION app_usage\(\)[\s\S]*?\$\$;/)[0];
+    await pg.exec(`CREATE SCHEMA IF NOT EXISTS storage; CREATE TABLE IF NOT EXISTS storage.objects (bucket_id TEXT, name TEXT, metadata JSONB);
+      DELETE FROM storage.objects;
+      INSERT INTO storage.objects VALUES ('receipts','a','{"size":150000}'),('receipts','b','{"size":250000}'),('other','c','{"size":1000}'),('receipts','d',NULL);`);
+    await pg.exec(fnSql);
+    const r = await db.one('SELECT app_usage() AS u');
+    const u = typeof r.u === 'string' ? JSON.parse(r.u) : r.u;
+    assertEqual(Number(u.receipt_bytes), 400000, 'receipt bytes'); assertEqual(Number(u.storage_bytes), 401000, 'all buckets');
+    assertEqual(Number(u.storage_count), 3, 'count'); assert(Number(u.db_bytes) > 0, 'db size');
+    assert(/SECURITY DEFINER/.test(fnSql) && /GRANT EXECUTE ON FUNCTION app_usage\(\) TO app_desktop, authenticated/.test(SETUP), 'grant');
+  });
+
+  // ----------------------------------------------------------
   section('Supabase 연결 설정 (electron/cloud.js의 주소 해석)');
   {
     // cloud.js는 electron을 불러오므로, 주소 해석 함수만 꺼내서 검사합니다.
@@ -492,30 +543,54 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
       assert(/AZURE_DI_ENDPOINT/.test(EDGE) && /AZURE_DI_KEY/.test(EDGE), 'azure from secrets');
       assert(/bump_ai_usage/.test(EDGE) && /'Access-Control-Allow-Origin'/.test(EDGE), 'usage + CORS');
     });
+    await it('라인별 HST 나누기를 쓰지 않음 (세금은 영수증 HST 총액)', () => {
+      const M = read('electron/main.js');
+      assert(!/allocateTax/.test(M) && !/allocateTax|aiAllocate/.test(APP) && !/allocateTax/.test(read('docs/app.js')), 'no allocation');
+      assert(/taxable: 0, hst: 0/.test(M), 'desktop saves lines without tax');
+    });
     await it('Azure 키를 앱이나 DB에 저장하지 않음', () => {
       for (const f of ['electron/main.js', 'src/app.js', 'electron/preload.js', 'docs/app.js']) assert(!/azure_di_key|ai-settings-save|aiSettingsSave/.test(read(f)), f);
     });
     const core = await import(require('url').pathToFileURL(path.join(ROOT, 'docs/core.js')).href);
-    await it('휴대폰 앱의 HST 나누기가 컴퓨터 앱과 같음', () => {
-      const cases = [[[{ amount: 5.49, taxable: false }, { amount: 12.99, taxable: true }, { amount: 3, taxable: true }], 2.79],
-        [[{ amount: 1, taxable: true }, { amount: 1, taxable: true }, { amount: 1, taxable: true }], 1], [[{ amount: 10, taxable: false }], 1.3], [[], 0]];
-      for (const [it2, t] of cases) assertEqual(JSON.stringify(core.allocateTax(it2, t)), JSON.stringify(rai.allocateTax(it2, t)), 'same');
-      assertClose(core.taxFromRate([{ amount: 20, taxable: false }, { amount: 10, taxable: true }], 30, 13), 1.3, 1e-9, 'rate on taxable lines');
-      assertClose(core.taxFromRate([], 100, 13), 13, 1e-9, 'rate on subtotal');
+    const imgu = require('../electron/image-util');
+    await it('사진 크기 규칙이 컴퓨터 앱과 휴대폰 앱에서 같음 (짧은 변 1200px, 긴 변 10000px)', () => {
+      const cases = [[4032, 3024], [3024, 4032], [1000, 2000], [1000, 12000], [800, 600], [50, 20000]];
+      for (const [w, h] of cases) assertEqual(JSON.stringify(core.fitSize(w, h)), JSON.stringify(imgu.fitSize(w, h)), `${w}x${h}`);
+      assertEqual(JSON.stringify(imgu.fitSize(3024, 4032)), JSON.stringify({ width: 1200, height: 1600 }), 'phone photo');
+      assertEqual(JSON.stringify(imgu.fitSize(4032, 3024)), JSON.stringify({ width: 1600, height: 1200 }), 'sideways photo keeps text size');
+      assertEqual(JSON.stringify(imgu.fitSize(1000, 12000)), JSON.stringify({ width: 833, height: 10000 }), 'azure max');
+      assertEqual(JSON.stringify(imgu.fitSize(800, 600)), JSON.stringify({ width: 800, height: 600 }), 'small kept');
+    });
+    await it('긴 영수증 이어 붙이기 배치가 컴퓨터 앱과 휴대폰 앱에서 같음', () => {
+      const cases = [[{ width: 900, height: 1300 }, { width: 900, height: 1300 }], [{ width: 3024, height: 4032 }, { width: 3024, height: 4032 }, { width: 2000, height: 1000 }],
+        Array(8).fill({ width: 3024, height: 4032 }), [{ width: 600, height: 400 }]];
+      for (const c of cases) assertEqual(JSON.stringify(core.stitchLayout(c)), JSON.stringify(imgu.stitchLayout(c)), 'same layout');
+      const a = imgu.stitchLayout([{ width: 3024, height: 4032 }, { width: 3024, height: 4032 }, { width: 2000, height: 1000 }]);
+      assertEqual(a.width, 1200, 'width 1200'); assertEqual(JSON.stringify(a.rects), JSON.stringify([{ y: 0, height: 1600 }, { y: 1600, height: 1600 }, { y: 3200, height: 600 }]), 'rects');
+      const b = imgu.stitchLayout(Array(8).fill({ width: 3024, height: 4032 }));
+      assert(b.height <= 10000 && b.width < 1200, 'scaled under 10000px: ' + b.width + 'x' + b.height);
+      assertEqual(b.rects[7].y + b.rects[7].height, b.height, 'no gaps');
+      let f = false; try { imgu.stitchLayout([]); } catch (e) { f = true; } assert(f, 'empty');
+    });
+    await it('HST %를 바꾸면 세전 금액 × 세율', () => {
+      assertClose(core.taxFromRate(48.47, 13), 6.3, 1e-9, 'rate'); assertEqual(core.taxFromRate('', 13), 0, 'empty');
+      assert(/aiT'\+id\)\.value=\(Math\.round\(a\*r\)\/100\)/.test(APP), 'desktop uses subtotal × rate');
     });
     await it('휴대폰 앱이 저장하는 값이 save_receipt_draft에서 그대로 동작', async () => {
       await freshDb();
       const id = (await db.one("INSERT INTO expense_drafts (file_rel,file_hash) VALUES ('2026/12/p.jpg','ph') RETURNING id")).id;
       const p = core.buildSaveParams(id, { name: ' 식자재 ', date: '2026-12-14', amount: '48.47', hstRate: '13', tax: '3.06', note: '가맹점: H Mart',
         items: [{ description: 'CABBAGE', qty: 2, unitPrice: 4.99, amount: 9.98, taxable: false }, { description: 'SOAP', qty: 1, unitPrice: 4.51, amount: 4.51, taxable: true }, { description: '', amount: 0 }] });
-      assertEqual(p.p_name, '식자재', 'trim'); assertEqual(p.p_items.length, 2, 'empty line dropped'); assertClose(p.p_items[1].hst, 3.06, 1e-9, 'all hst on taxable line');
+      assertEqual(p.p_name, '식자재', 'trim'); assertEqual(p.p_items.length, 2, 'empty line dropped'); assertClose(p.p_tax, 3.06, 1e-9, 'receipt hst');
+      assert(p.p_items.every(i => i.hst === 0 && i.taxable === 0), 'no per-line tax');
       const keys = Object.keys(p);
       assertEqual(keys.join(','), 'p_draft_id,p_name,p_date,p_amount,p_hst_rate,p_tax,p_note,p_items', 'param names');
       const sqlNames = SETUP.match(/FUNCTION save_receipt_draft\(([\s\S]*?)\)/)[1].match(/p_\w+/g).join(',');
       assertEqual(sqlNames, keys.join(','), 'same as SQL function');
       const r = await db.one('SELECT save_receipt_draft(?,?,?,?,?,?,?,CAST(? AS JSONB)) AS e', [p.p_draft_id, p.p_name, p.p_date, p.p_amount, p.p_hst_rate, p.p_tax, p.p_note, JSON.stringify(p.p_items)]);
       const items = await db.query('SELECT description,taxable,hst FROM expense_items WHERE expense_id=? ORDER BY line_no', [r.e]);
-      assertEqual(items.length, 2, 'items'); assertEqual(items[1].taxable, 1, 'taxable'); assertClose(items[1].hst, 3.06, 1e-9, 'hst');
+      assertEqual(items.length, 2, 'items'); assertEqual(items[1].hst, 0, 'no line hst');
+      assertClose((await db.one('SELECT tax_hst FROM expenses WHERE id=?', [r.e])).tax_hst, 3.06, 1e-9, 'expense hst');
     });
     await it('QR 코드 주소의 설정 값을 휴대폰 앱이 읽음 (secret 키는 거부)', () => {
       const enc = o => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url'); // electron/main.js의 mobile-qr과 같은 방식
@@ -532,10 +607,6 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
       const re = /^2026\/12\/20261214_[a-zA-Z0-9가-힣_-]+_[a-z0-9]{1,6}\.jpg$/;
       assert(re.test(fn('H Mart #1', '.JPG', '2026-12-14')), 'desktop ' + fn('H Mart #1', '.JPG', '2026-12-14'));
       assertEqual(core.storagePathFor('H Mart #1', '.JPG', '2026-12-14', 'ab12cd'), '2026/12/20261214_H_Mart_1_ab12cd.jpg', 'phone');
-    });
-    await it('사진 크기 계산 (긴 변 2400px)', () => {
-      assertEqual(JSON.stringify(core.fitSize(4032, 3024)), JSON.stringify({ width: 2400, height: 1800 }), 'landscape');
-      assertEqual(JSON.stringify(core.fitSize(1000, 2000)), JSON.stringify({ width: 1000, height: 2000 }), 'small kept');
     });
     await it('휴대폰 앱 화면에 넣는 값은 esc()를 거침', () => {
       const A = read('docs/app.js'); const bad = [];

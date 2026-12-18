@@ -2,7 +2,7 @@
 // 사진을 찍으면 Supabase 저장소에 올리고, 초안(expense_drafts)을 만든 뒤 서버 함수(analyze-receipt)로 인식합니다.
 // 확인 대기 목록은 컴퓨터 앱과 같은 데이터라서 어느 쪽에서든 확인하고 저장할 수 있습니다.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
-import { round2, allocateTax, taxFromRate, buildSaveParams, localDate, storagePathFor, parseConfigHash, checkConfig, fitSize, esc } from './core.js';
+import { round2, taxFromRate, buildSaveParams, localDate, storagePathFor, parseConfigHash, checkConfig, fitSize, stitchLayout, esc } from './core.js';
 
 const CFG_KEY = 'gb_cfg';
 const BUCKET = 'receipts';
@@ -61,23 +61,31 @@ function showLogin(msg) {
 }
 
 // ---------- 메인 화면 ----------
+let longParts = []; // 긴 영수증: 위에서부터 차례로 찍은 사진들
+
 function showMain() {
   $('#hdrBtns').classList.remove('hidden'); $('#who').textContent = user.email || '';
+  longParts = [];
   app.innerHTML = `
     <div class="card">
       <label class="btn green big" for="camIn">📷 영수증 찍기</label>
       <input id="camIn" type="file" accept="image/*" capture="environment" class="hidden">
       <div style="height:8px"></div>
-      <label class="btn light big" for="galIn" style="padding:13px;font-size:16px">🖼 앨범에서 고르기 (여러 장)</label>
+      <div class="row">
+        <div><label class="btn light big" for="galIn" style="padding:13px;font-size:15px">🖼 앨범에서 고르기</label></div>
+        <div><button class="light big" id="btnLong" style="padding:13px;font-size:15px">📜 긴 영수증</button></div>
+      </div>
       <input id="galIn" type="file" accept="image/*" multiple class="hidden">
+      <div id="longBox" class="hidden"></div>
       <div id="queue" class="queue"></div>
       <div id="usage" class="muted" style="margin-top:8px"></div>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin:4px 2px 8px">
       <h2 style="margin:0">확인 대기</h2><button class="light" style="padding:7px 12px;font-size:13px" id="btnRefresh">🔄 새로 고침</button></div>
     <div id="drafts"><div class="center muted">불러오는 중...</div></div>`;
-  $('#camIn').onchange = e => { uploadFiles([...e.target.files]); e.target.value = ''; };
-  $('#galIn').onchange = e => { uploadFiles([...e.target.files]); e.target.value = ''; };
+  $('#camIn').onchange = e => { uploadEach([...e.target.files]); e.target.value = ''; };
+  $('#galIn').onchange = e => { uploadEach([...e.target.files]); e.target.value = ''; };
+  $('#btnLong').onclick = () => { longParts = []; renderLong(); };
   $('#btnRefresh').onclick = () => renderDrafts();
   renderDrafts(); showUsage();
 }
@@ -87,24 +95,74 @@ async function showUsage() {
   const el = $('#usage'); if (el) el.textContent = `이번 달 자동 인식 사용: ${Number(data && data.value) || 0} / 500장`;
 }
 
+// ---------- 긴 영수증 (여러 장 이어 찍기) ----------
+function renderLong() {
+  const box = $('#longBox'); if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = `<div class="msg info" style="margin-top:12px"><b>📜 긴 영수증</b><br>영수증 <b>맨 위부터 아래로</b> 차례대로 찍으세요. 앞 사진과 <b>겹치는 줄이 없게</b> 찍어야 품목이 두 번 잡히지 않습니다. 다 찍으면 한 장으로 이어 붙여서 올립니다.</div>
+    ${longParts.map((f, k) => `<div class="queue"><div style="display:flex;justify-content:space-between;align-items:center">${k + 1}번째 부분 · ${esc(f.name || '사진')} <button class="light" style="padding:4px 10px;font-size:13px" data-longdel="${k}">✕</button></div></div>`).join('')}
+    <div class="row" style="margin-top:8px">
+      <div><label class="btn green" for="longCam" style="width:100%">📷 ${longParts.length ? '다음 부분 찍기' : '맨 윗부분 찍기'}</label></div>
+      <div><label class="btn light" for="longGal" style="width:100%">🖼 앨범에서 추가</label></div>
+    </div>
+    <input id="longCam" type="file" accept="image/*" capture="environment" class="hidden">
+    <input id="longGal" type="file" accept="image/*" multiple class="hidden">
+    <div class="actions"><button class="gray" id="longCancel">취소</button><button id="longDone" ${longParts.length >= 2 ? '' : 'disabled'}>✅ 다 찍음 (${longParts.length}장 합쳐서 올리기)</button></div>`;
+  $('#longCam').onchange = e => { longParts.push(...e.target.files); renderLong(); };
+  $('#longGal').onchange = e => { longParts.push(...e.target.files); renderLong(); };
+  $('#longCancel').onclick = () => { longParts = []; box.classList.add('hidden'); box.innerHTML = ''; };
+  $('#longDone').onclick = async () => {
+    const files = longParts; longParts = []; box.classList.add('hidden'); box.innerHTML = '';
+    const set = qline(`긴 영수증 (${files.length}장)`);
+    try {
+      set('<span class="spin"></span> 사진을 이어 붙이는 중');
+      const blob = await stitch(files);
+      await uploadOne({ blob, ext: '.jpg', hash: await sha1Hex(new Blob(files)), name: `긴영수증_${files.length}장`, sourceName: `${files[0].name || '사진'} 외 ${files.length - 1}장 (긴 영수증)` }, set);
+    } catch (e) { set(`❌ ${esc(e.message || e)}`); }
+    renderDrafts(); showUsage();
+  };
+}
+app.addEventListener('click', e => {
+  const t = e.target.closest('[data-longdel]'); if (!t) return;
+  longParts.splice(Number(t.dataset.longdel), 1); renderLong();
+});
+
+// 여러 장을 위에서부터 같은 폭으로 이어 붙여 JPEG 한 장으로 만듭니다.
+async function stitch(files) {
+  const bmps = [];
+  try {
+    for (const f of files) bmps.push(await createImageBitmap(f, { imageOrientation: 'from-image' }));
+  } catch (_) { bmps.forEach(b => b.close?.()); throw new Error('사진을 읽지 못했습니다. 카메라로 다시 찍어 주세요.'); }
+  const L = stitchLayout(bmps.map(b => ({ width: b.width, height: b.height })));
+  const cv = document.createElement('canvas'); cv.width = L.width; cv.height = L.height;
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, L.width, L.height);
+  bmps.forEach((b, k) => { g.drawImage(b, 0, L.rects[k].y, L.width, L.rects[k].height); b.close?.(); });
+  return toJpeg(cv);
+}
+// JPEG로 저장하되 Azure 무료 등급 한도(4MB)보다 작게 만듭니다.
+async function toJpeg(cv) {
+  let q = 0.8, blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', q));
+  while (blob && blob.size > 3.8 * 1024 * 1024 && q > 0.4) { q -= 0.15; blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', q)); }
+  if (!blob) throw new Error('사진을 만들지 못했습니다.');
+  return blob;
+}
+
 // ---------- 사진 올리기 ----------
-// 사진을 줄여서(긴 변 2400px, JPEG) 올립니다. 줄일 수 없는 형식이면 원본을 올립니다.
+// 사진을 줄여서(짧은 변 1200px, JPEG) 올립니다. 줄일 수 없는 형식이면 원본을 올립니다.
 async function shrink(file) {
   try {
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const { width, height } = fitSize(bmp.width, bmp.height);
-    if (file.size <= 1.5 * 1024 * 1024 && width === bmp.width && /jpe?g$/i.test(file.type)) { bmp.close?.(); return { blob: file, ext: '.jpg' }; }
+    if (file.size <= 600 * 1024 && width === bmp.width && /jpe?g$/i.test(file.type)) { bmp.close?.(); return { blob: file, ext: '.jpg' }; }
     const cv = document.createElement('canvas'); cv.width = width; cv.height = height;
     cv.getContext('2d').drawImage(bmp, 0, 0, width, height); bmp.close?.();
-    let blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
-    if (blob && blob.size > 3.8 * 1024 * 1024) blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.7));
-    if (blob) return { blob, ext: '.jpg' };
+    return { blob: await toJpeg(cv), ext: '.jpg' };
   } catch (_) { }
   const ext = (file.name.match(/\.[a-z0-9]+$/i) || ['.jpg'])[0].toLowerCase();
   return { blob: file, ext };
 }
-async function sha1Hex(file) {
-  const buf = await crypto.subtle.digest('SHA-1', await file.arrayBuffer());
+async function sha1Hex(blob) {
+  const buf = await crypto.subtle.digest('SHA-1', await blob.arrayBuffer());
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 function qline(name) {
@@ -112,29 +170,35 @@ function qline(name) {
   return t => { d.innerHTML = `${esc(name)} · ${t}`; };
 }
 
-async function uploadFiles(files) {
+// 사진마다 영수증 1건으로 올립니다.
+async function uploadEach(files) {
   for (const f of files) {
     const name = f.name && !/^image\.\w+$/i.test(f.name) ? f.name : `영수증_${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}`;
     const set = qline(name);
     try {
       set('<span class="spin"></span> 준비 중');
       const hash = await sha1Hex(f);
-      const { data: dup } = await sb.from('expense_drafts').select('id').eq('file_hash', hash).maybeSingle();
-      if (dup) { set('⚠️ 이미 올린 사진입니다'); continue; }
       const { blob, ext } = await shrink(f);
-      set('<span class="spin"></span> 올리는 중');
-      const sp = storagePathFor(name.replace(/\.[a-z0-9]+$/i, ''), ext, localDate());
-      const up = await sb.storage.from(BUCKET).upload(sp, blob, { contentType: blob.type || 'image/jpeg', upsert: false });
-      if (up.error) throw new Error('사진 업로드 실패: ' + up.error.message);
-      const ins = await sb.from('expense_drafts').insert({ file_rel: sp, file_hash: hash, source_name: name, date: localDate(), created_by: user.email || '' }).select('id').single();
-      if (ins.error) { await sb.storage.from(BUCKET).remove([sp]); throw new Error(/duplicate|unique/i.test(ins.error.message) ? '이미 올린 사진입니다' : ins.error.message); }
-      set('<span class="spin"></span> 인식 중');
-      const r = await analyze(ins.data.id);
-      set(r.ok ? '✅ 인식 완료 · 아래에서 확인 후 저장하세요' : `⚠️ 올렸지만 인식 실패: ${esc(r.error)}`);
+      await uploadOne({ blob, ext, hash, name: name.replace(/\.[a-z0-9]+$/i, ''), sourceName: name }, set);
     } catch (e) { set(`❌ ${esc(e.message || e)}`); }
     renderDrafts();
   }
   showUsage();
+}
+
+// 영수증 1건: 같은 사진인지 확인 → 저장소에 올리기 → 초안 만들기 → 서버 함수로 인식
+async function uploadOne({ blob, ext, hash, name, sourceName }, set) {
+  const { data: dup } = await sb.from('expense_drafts').select('id').eq('file_hash', hash).maybeSingle();
+  if (dup) { set('⚠️ 이미 올린 사진입니다'); return; }
+  set('<span class="spin"></span> 올리는 중');
+  const sp = storagePathFor(name, ext, localDate());
+  const up = await sb.storage.from(BUCKET).upload(sp, blob, { contentType: blob.type || 'image/jpeg', upsert: false });
+  if (up.error) throw new Error('사진 업로드 실패: ' + up.error.message);
+  const ins = await sb.from('expense_drafts').insert({ file_rel: sp, file_hash: hash, source_name: sourceName, date: localDate(), created_by: user.email || '' }).select('id').single();
+  if (ins.error) { await sb.storage.from(BUCKET).remove([sp]); throw new Error(/duplicate|unique/i.test(ins.error.message) ? '이미 올린 사진입니다' : ins.error.message); }
+  set('<span class="spin"></span> 인식 중');
+  const r = await analyze(ins.data.id);
+  set(r.ok ? '✅ 인식 완료 · 아래에서 확인 후 저장하세요' : `⚠️ 올렸지만 인식 실패: ${esc(r.error)}`);
 }
 
 // 서버 함수 호출. 함수가 돌려준 { ok, error }를 그대로 씁니다.
@@ -171,65 +235,58 @@ async function renderDrafts() {
       ${d.warnings ? `<div class="msg warn">⚠️ ${esc(d.warnings).replace(/\n/g, '<br>⚠️ ')}</div>` : ''}
       <label>Expense 이름 *</label><input id="n${d.id}" value="${esc(d.name || d.merchant || '')}">
       <div class="row"><div><label>날짜 *</label><input type="date" id="dt${d.id}" value="${esc(d.date || localDate())}"></div>
-        <div><label>세전 금액</label><input type="number" inputmode="decimal" step="0.01" id="a${d.id}" value="${Number(d.subtotal) || 0}"></div></div>
+        <div><label>세전 금액</label><input type="number" inputmode="decimal" step="0.01" id="a${d.id}" value="${Number(d.subtotal) || 0}" data-sum="${d.id}"></div></div>
       <div class="row"><div><label>HST %</label><input type="number" inputmode="decimal" step="0.01" id="r${d.id}" value="${Number(d.hst_rate) || 0}" data-recalc="${d.id}"></div>
-        <div><label>HST ($)</label><input type="number" inputmode="decimal" step="0.01" id="t${d.id}" value="${Number(d.tax) || 0}" data-rerender="${d.id}"></div></div>
-      <label>품목 (HST 과세 체크된 줄에 HST를 금액 비율로 나눕니다)</label><div id="it${d.id}"></div>
+        <div><label>HST ($)</label><input type="number" inputmode="decimal" step="0.01" id="t${d.id}" value="${Number(d.tax) || 0}" data-sum="${d.id}"></div></div>
+      <div style="margin-top:8px;font-size:.92em">합계 <b id="s${d.id}"></b> <span id="sc${d.id}" data-receipt="${Number(d.total) || 0}"></span></div>
+      <details style="margin-top:8px"><summary class="muted">📋 품목 ${it.length}줄 (기록용, 세금 계산에는 쓰지 않음)</summary><div id="it${d.id}"></div></details>
       <label>메모</label><input id="no${d.id}" value="${esc(d.merchant ? '가맹점: ' + d.merchant : '')}">
-      <div class="muted" style="margin-top:6px">영수증 합계: <b>$${round2(d.total).toFixed(2)}</b></div>
       <div class="actions"><button class="gray" data-cancel="${d.id}">취소</button><button class="light" data-retry="${d.id}">🔄 다시 인식</button><button class="green" data-save="${d.id}">저장</button></div>
       <div id="m${d.id}"></div></div>`;
   }).join('');
-  data.forEach(d => renderItems(d.id));
+  data.forEach(d => { renderItems(d.id); renderSum(d.id); });
+}
+
+// 세전 금액 + HST가 영수증에 찍힌 합계와 같은지 보여 줍니다.
+function renderSum(id) {
+  const a = parseFloat($('#a' + id).value) || 0, t = parseFloat($('#t' + id).value) || 0;
+  const sum = round2(a + t), el = $('#sc' + id), rt = Number(el.dataset.receipt) || 0;
+  $('#s' + id).textContent = '$' + sum.toFixed(2);
+  el.innerHTML = !rt ? '' : (Math.abs(sum - rt) < 0.015 ? '<span style="color:var(--green)">✔ 영수증 합계와 같음</span>' : `<span style="color:var(--red)">영수증 합계 $${rt.toFixed(2)}와 $${round2(sum - rt).toFixed(2)} 차이</span>`);
 }
 
 function renderItems(id) {
   const box = $('#it' + id); if (!box) return;
   const list = items[id] || [];
-  const al = allocateTax(list, parseFloat($('#t' + id).value) || 0);
   const sum = round2(list.reduce((s, i) => s + (Number(i.amount) || 0), 0));
-  const sub = parseFloat($('#a' + id).value) || 0;
-  box.innerHTML = `<table><tr><th>품목</th><th style="width:84px">금액</th><th style="width:40px">과세</th><th style="width:56px">HST</th><th style="width:28px"></th></tr>
-    ${list.length ? '' : '<tr><td colspan="5" class="muted center">인식된 품목이 없습니다.</td></tr>'}
+  box.innerHTML = `<table><tr><th>품목</th><th style="width:90px">금액</th><th style="width:34px"></th></tr>
+    ${list.length ? '' : '<tr><td colspan="3" class="muted center">인식된 품목이 없습니다.</td></tr>'}
     ${list.map((it, k) => `<tr>
       <td><input value="${esc(it.description)}" data-f="description" data-id="${id}" data-k="${k}"></td>
       <td><input type="number" inputmode="decimal" step="0.01" value="${Number(it.amount) || 0}" data-f="amount" data-id="${id}" data-k="${k}"></td>
-      <td class="center"><input type="checkbox" ${it.taxable ? 'checked' : ''} data-f="taxable" data-id="${id}" data-k="${k}"></td>
-      <td>${al[k].hst ? al[k].hst.toFixed(2) : '—'}</td>
       <td><button class="light" style="padding:4px 8px" data-del="${id}" data-k="${k}">✕</button></td></tr>`).join('')}</table>
     <div class="muted" style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
-      <span>라인 합계 $${sum.toFixed(2)}${list.length && Math.abs(sum - sub) > 0.005 ? ` · <span style="color:var(--red)">세전 금액과 $${round2(sum - sub).toFixed(2)} 차이</span> <a href="#" data-uselines="${id}">맞추기</a>` : ''}</span>
+      <span>라인 합계 $${sum.toFixed(2)}</span>
       <button class="light" style="padding:5px 10px;font-size:13px" data-add="${id}">+ 줄</button></div>`;
 }
 
 // 목록 안의 입력과 버튼 (이벤트 위임)
 app.addEventListener('input', e => {
-  const t = e.target, id = Number(t.dataset.id || t.dataset.recalc || t.dataset.rerender);
-  if (t.dataset.f) {
-    const it = (items[id] || [])[Number(t.dataset.k)]; if (!it) return;
-    if (t.dataset.f === 'description') it.description = t.value;
-    else if (t.dataset.f === 'amount') { it.amount = round2(t.value); if (it.qty) it.unitPrice = round2(it.amount / it.qty); renderItemsKeepFocus(id, t); }
-  } else if (t.dataset.recalc) {
-    $('#t' + id).value = taxFromRate(items[id] || [], $('#a' + id).value, t.value).toFixed(2); renderItems(id);
-  } else if (t.dataset.rerender) renderItems(id);
-});
-// 금액을 입력하는 동안 표를 다시 그려도 커서가 사라지지 않게 합니다.
-function renderItemsKeepFocus(id, t) {
-  const k = t.dataset.k, pos = t.selectionStart;
-  renderItems(id);
-  const n = document.querySelector(`#it${id} input[data-f="amount"][data-k="${k}"]`);
-  if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (_) { } }
-}
-app.addEventListener('change', e => {
   const t = e.target;
-  if (t.dataset.f === 'taxable') { const it = (items[t.dataset.id] || [])[Number(t.dataset.k)]; if (it) { it.taxable = t.checked; renderItems(Number(t.dataset.id)); } }
+  if (t.dataset.f) {
+    const it = (items[t.dataset.id] || [])[Number(t.dataset.k)]; if (!it) return;
+    if (t.dataset.f === 'description') it.description = t.value;
+    else { it.amount = round2(t.value); if (it.qty) it.unitPrice = round2(it.amount / it.qty); }
+  } else if (t.dataset.recalc) {
+    const id = t.dataset.recalc;
+    $('#t' + id).value = taxFromRate($('#a' + id).value, t.value).toFixed(2); renderSum(id);
+  } else if (t.dataset.sum) renderSum(t.dataset.sum);
 });
 app.addEventListener('click', async e => {
-  const t = e.target.closest('[data-save],[data-cancel],[data-retry],[data-del],[data-add],[data-uselines]'); if (!t) return;
+  const t = e.target.closest('[data-save],[data-cancel],[data-retry],[data-del],[data-add]'); if (!t) return;
   e.preventDefault();
   if (t.dataset.del) { (items[t.dataset.del] || []).splice(Number(t.dataset.k), 1); return renderItems(Number(t.dataset.del)); }
-  if (t.dataset.add) { const id = Number(t.dataset.add); (items[id] = items[id] || []).push({ description: '', qty: 1, unitPrice: 0, amount: 0, taxable: (parseFloat($('#t' + id).value) || 0) > 0 }); return renderItems(id); }
-  if (t.dataset.uselines) { const id = Number(t.dataset.uselines); $('#a' + id).value = round2((items[id] || []).reduce((s, i) => s + (Number(i.amount) || 0), 0)).toFixed(2); return renderItems(id); }
+  if (t.dataset.add) { const id = Number(t.dataset.add); (items[id] = items[id] || []).push({ description: '', qty: 1, unitPrice: 0, amount: 0 }); return renderItems(id); }
   const id = Number(t.dataset.save || t.dataset.cancel || t.dataset.retry);
   const msg = h => { const m = $('#m' + id); if (m) m.innerHTML = h; };
   t.disabled = true;

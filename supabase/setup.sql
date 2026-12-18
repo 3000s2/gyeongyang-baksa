@@ -298,3 +298,22 @@ CREATE POLICY receipts_staff_select ON storage.objects FOR SELECT TO authenticat
 CREATE POLICY receipts_staff_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK (bucket_id = 'receipts');
 CREATE POLICY receipts_staff_update ON storage.objects FOR UPDATE TO authenticated USING (bucket_id = 'receipts');
 CREATE POLICY receipts_staff_delete ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'receipts');
+
+-- ---------- 사용량 확인 (앱의 '백업 · 연결' 화면에 표시) ----------
+-- DB 크기와 사진 저장소 용량을 돌려줍니다. 크기만 알려 주고 데이터 내용은 보여 주지 않습니다.
+CREATE OR REPLACE FUNCTION app_usage()
+RETURNS JSON
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, storage, pg_catalog
+AS $$
+  SELECT json_build_object(
+    'db_bytes', pg_database_size(current_database()),
+    'storage_bytes', COALESCE((SELECT SUM(COALESCE((metadata->>'size')::BIGINT, 0)) FROM storage.objects), 0),
+    'storage_count', (SELECT COUNT(*) FROM storage.objects WHERE bucket_id = 'receipts'),
+    'receipt_bytes', COALESCE((SELECT SUM(COALESCE((metadata->>'size')::BIGINT, 0)) FROM storage.objects WHERE bucket_id = 'receipts'), 0)
+  );
+$$;
+REVOKE ALL ON FUNCTION app_usage() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_usage() TO app_desktop, authenticated;
