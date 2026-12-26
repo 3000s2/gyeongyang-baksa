@@ -2,7 +2,7 @@
 // 미배달 주문을 예정일 순서로 보고, 배달 완료와 입금을 기록하고, 주문과 거래처를 입력하거나 고칩니다.
 // 금액 계산과 입금 상태 계산은 DB 함수(create_po, add_payment, pay_orders 등)가 하므로 컴퓨터 앱과 결과가 같습니다.
 // 보안: 인라인 이벤트(onclick="...")를 쓰지 않고, data-act 속성으로 버튼을 구분합니다. (CSP)
-import { esc, localDate, round2, orderPreview, qtyText, dueLabel, stockRows, pageOf, pagerHtml, UNITS, unitPrice } from './core.js';
+import { esc, localDate, round2, orderPreview, qtyText, dueLabel, stockRows, pageOf, pagerHtml, UNITS, unitPrice, unitSort, packText } from './core.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -90,7 +90,7 @@ async function renderList() {
       if ($('#oList') !== box) return;
       const q = search.trim().toLowerCase(), list = stock.filter(s => !q || s.name.toLowerCase().includes(q));
       const P = pageOf(list, page, PAGE); page = P.cur;
-      box.innerHTML = list.length ? P.rows.map(renderStock).join('') + pagerHtml(list.length, page, PAGE) : `<div class="card center muted">${stock.length ? '검색 결과가 없습니다.' : '등록한 제품이 없습니다. 컴퓨터 앱의 [제품 · 재고]에서 먼저 등록하세요.'}</div>`;
+      box.innerHTML = list.length ? P.rows.map(renderStock).join('') + pagerHtml(list.length, page, PAGE) : `<div class="card center muted">${stock.length ? '검색 결과가 없습니다.' : '등록한 제품이 없습니다. 컴퓨터 앱의 [생산재고]에서 먼저 등록하세요.'}</div>`;
     } else if (view === 'unpaid') {
       groups = await read('unpaid_by_customer', { p_search: search }) || [];
       if ($('#oList') !== box) return;
@@ -116,39 +116,53 @@ async function rows(q) { const { data, error } = await q; if (error) throw new E
 async function loadStock() {
   const sb = ctx.sb;
   // Supabase는 한 번에 1000줄까지만 돌려주므로, 재고 기록은 끝까지 나눠서 읽습니다.
-  const moves = async () => { const all = []; for (let a = 0; ; a += 1000) { const r = await rows(sb.from('stock_moves').select('catalog_id,qty').order('id').range(a, a + 999)); all.push(...r); if (r.length < 1000) return all; } };
-  const [catalog, mv, open] = await Promise.all([rows(sb.from('catalog').select('id,name,unit')), moves(),
-    rows(sb.from('purchase_orders').select('payment_status,order_status,po_items(catalog_id,qty,stock_qty)').or('delivered.is.null,delivered.eq.0'))]);
+  const moves = async () => { const all = []; for (let a = 0; ; a += 1000) { const r = await rows(sb.from('stock_moves').select('catalog_id,qty,unit,unit_qty').order('id').range(a, a + 999)); all.push(...r); if (r.length < 1000) return all; } };
+  const [catalog, mv, open] = await Promise.all([rows(sb.from('catalog').select('id,name,unit,price')), moves(),
+    rows(sb.from('purchase_orders').select('payment_status,order_status,po_items(catalog_id,qty,unit)').or('delivered.is.null,delivered.eq.0'))]);
   return stockRows(catalog, mv, open);
 }
+// 입력할 단위 목록. 단위로 파는 제품은 모든 판매 단위, 아니면 수량 한 칸
+const stockUnits = s => s.byUnit ? [...new Set([...UNITS, ...Object.keys(s.haveU), ...Object.keys(s.needU)])].filter(u => u || s.haveU['']).sort(unitSort) : [''];
+const cnt = (s, m, u) => u ? qtyText(m[u] || 0) + '개' : qtyText(m[u] || 0, s.unit);
 function renderStock(s) {
-  const u = s.unit ? ` (${esc(s.unit)})` : '';
+  const cell = (label, n, cls) => `<div><span>${label}</span><b class="${cls || ''}">${esc(n)}</b></div>`;
+  const used = stockUnits(s).filter(u => s.haveU[u] || s.needU[u]);
+  // 무게로 파는 제품은 무게마다 한 줄씩 표시합니다. (합계는 표시하지 않음)
+  const table = !used.length ? '<div class="muted" style="margin:6px 0 10px">현재고와 미배달 주문이 없습니다.</div>'
+    : `<table class="wt"><tr><th>무게</th><th>현재고</th><th>미배달</th><th>부족</th></tr>${used.map(u => `<tr><td><b>${esc(u || '무게 미지정')}</b></td><td>${esc(cnt(s, s.haveU, u))}</td><td>${s.needU[u] ? esc(cnt(s, s.needU, u)) : '-'}</td><td>${s.short[u] ? `<b class="red-t">${esc(cnt(s, s.short, u))}</b>` : '-'}</td></tr>`).join('')}</table>`;
   return `<div class="card scard" data-sid="${s.id}">
     <div class="ohead"><b>${esc(s.name)}</b></div>
-    <div class="snum"><div><span>현재고</span><b>${esc(qtyText(s.have, s.unit))}</b></div><div><span>출고 예정</span><b>${esc(qtyText(s.need, s.unit))}</b></div>
-      <div><span>생산 필요</span><b class="${s.make > 0 ? 'red-t' : 'green-t'}">${s.make > 0 ? esc(qtyText(s.make, s.unit)) : '없음'}</b></div></div>
+    ${s.byUnit ? table : `<div class="snum">${cell('현재고', qtyText(s.have, s.unit))}${cell('미배달 주문', qtyText(s.need, s.unit))}${cell('부족', s.make > 0 ? qtyText(s.make, s.unit) : '없음', s.make > 0 ? 'red-t' : 'green-t')}</div>`}
     <div class="obtns"><button data-act="sopen" data-kind="make">생산 입고</button><button class="light" data-act="sopen" data-kind="set">재고 실사 조정</button></div>
-    <div class="sform hidden"><label class="slabel" data-make="생산 수량${u}" data-set="실사 수량${u}"></label>
-      <div class="row"><div><input class="sQty" type="number" inputmode="decimal" step="any" min="0"></div><div><button class="wide" style="margin:0" data-act="ssave">저장</button></div></div></div>
+    <div class="sform hidden"><b class="slabel"></b>
+      <div class="sunits">${stockUnits(s).map(u => `<div class="wcard${s.short[u] ? ' need' : ''}"><b>${s.byUnit ? esc(u || '무게 미지정 (kg)') : `수량${s.unit ? ` (${esc(s.unit)})` : ''}`}</b><div class="muted">현재고 ${esc(cnt(s, s.haveU, u))} · 미배달 ${esc(cnt(s, s.needU, u))}</div>
+        <div class="stp"><button class="light" data-act="step" data-d="-1" aria-label="줄이기">−</button><input class="sQty" data-u="${esc(u)}" type="number" inputmode="${u ? 'numeric' : 'decimal'}" step="${u ? 1 : 'any'}" min="0" placeholder="0" aria-label="${esc(u)} 개수"><button class="light" data-act="step" data-d="1" aria-label="늘리기">+</button></div></div>`).join('')}</div>
+      <button class="wide" data-act="ssave">저장</button></div>
   </div>`;
 }
 async function onStockClick(b) {
-  const card = b.closest('.scard'), s = stock.find(x => x.id === Number(card.dataset.sid)), f = card.querySelector('.sform'), inp = card.querySelector('.sQty');
+  const card = b.closest('.scard'), s = stock.find(x => x.id === Number(card.dataset.sid)), f = card.querySelector('.sform'), inps = [...card.querySelectorAll('.sQty')];
+  if (b.dataset.act === 'step') { const i = b.parentNode.querySelector('input'); i.value = Math.max((parseFloat(i.value) || 0) + Number(b.dataset.d), 0); return; }
   if (b.dataset.act === 'sopen') {
     const k = b.dataset.kind;
     if (f.dataset.kind === k && !f.classList.contains('hidden')) { f.classList.add('hidden'); return; }
     f.dataset.kind = k; f.classList.remove('hidden');
-    const l = card.querySelector('.slabel'); l.textContent = l.dataset[k];
-    inp.value = k === 'set' ? s.have : s.make > 0 ? s.make : ''; inp.focus(); inp.select();
+    card.querySelector('.slabel').textContent = k === 'set' ? (s.byUnit ? '세어 본 개수를 무게별로 입력하세요' : '실사 수량') : (s.byUnit ? '생산한 개수를 무게별로 입력하세요' : '생산 수량');
+    for (const i of inps) i.value = k === 'set' ? (s.haveU[i.dataset.u] || 0) : (s.short[i.dataset.u] || '');
+    if (inps.length === 1) { inps[0].focus(); inps[0].select(); }
     return;
   }
-  const k = f.dataset.kind, q = parseFloat(inp.value);
-  if (!(k === 'set' ? q >= 0 : q > 0)) return alert('수량을 입력하세요.');
+  const k = f.dataset.kind;
+  if (inps.some(i => i.value !== '' && !(parseFloat(i.value) >= 0))) return alert('개수는 0 이상이어야 합니다.');
+  const frac = inps.find(i => i.dataset.u && (parseFloat(i.value) || 0) !== (s.haveU[i.dataset.u] || 0) && (parseFloat(i.value) || 0) % 1 !== 0);
+  if (frac) return alert(`${frac.dataset.u}: 개수는 1, 2처럼 정수로 입력하세요.`);
+  const list = inps.map(i => ({ unit: i.dataset.u, qty: parseFloat(i.value) || 0, empty: i.value === '' })).filter(x => k === 'set' ? !x.empty && x.qty !== (s.haveU[x.unit] || 0) : x.qty > 0).map(({ unit, qty }) => ({ unit, qty }));
+  if (!list.length) return alert(k === 'set' ? '변경된 수량이 없습니다.' : '수량을 입력하세요.');
   b.disabled = true;
   try {
-    const r = await rpc('add_stock', { p_catalog: s.id, p_kind: k, p_qty: q, p_note: '' });
+    const r = await rpc('add_stock_units', { p_catalog: s.id, p_kind: k, p_rows: list, p_note: '' });
     await renderList();
-    if (r.move_id) showUndo(`${s.name}: 현재고 ${qtyText(r.on_hand, s.unit)}`, () => rpc('delete_stock_move', { p_id: r.move_id }));
+    if ((r.move_ids || []).length) showUndo(`${s.name}: ${k === 'set' ? '재고 조정' : '생산 입고'} ${packText(Object.fromEntries(list.map(x => [x.unit, x.qty])), s.unit) || '0개'}`, () => rpc('delete_stock_moves', { p_ids: r.move_ids }));
   } catch (err) { b.disabled = false; alert(err.message); }
 }
 
@@ -227,7 +241,7 @@ async function onListClick(e) {
   const act = b.dataset.act;
   if (act === 'gopen') { b.closest('.ogroup').querySelector('.gbody').classList.toggle('hidden'); return; }
   if (act === 'gpay') return groupPay(b);
-  if (act === 'sopen' || act === 'ssave') return onStockClick(b);
+  if (act === 'sopen' || act === 'ssave' || act === 'step') return onStockClick(b);
   if (act === 'pg') { page = Number(b.dataset.n); openId = 0; window.scrollTo(0, 0); return renderList(); }
   if (act === 'past' || act === 'todo') { past = act === 'past'; page = 1; openId = 0; window.scrollTo(0, 0); return renderList(); }
   const card = b.closest('.ocard'); if (!card) return;
@@ -415,13 +429,13 @@ function renderLines() {
   const opts = sel => '<option value="">제품 선택</option>' + form.catalog.map(c => `<option value="${c.id}"${String(c.id) === String(sel) ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
   const gone = l => !l.catId && l.name ? `<option value="" selected>${esc(l.name)} (삭제된 제품)</option>` : '';
   const unitOpts = l => { const c = form.catalog.find(x => String(x.id) === String(l.catId)), list = l.unit && !UNITS.includes(l.unit) ? [l.unit, ...UNITS] : UNITS;
-    return `<option value="">${c && !(Number(c.price) > 0) ? '단위 선택' : '단위 없음'}</option>` + list.map(u => `<option${u === l.unit ? ' selected' : ''}>${esc(u)}</option>`).join(''); };
+    return `<option value="">${c && !(Number(c.price) > 0) ? '무게 선택' : '무게 없음'}</option>` + list.map(u => `<option${u === l.unit ? ' selected' : ''}>${esc(u)}</option>`).join(''); };
   $('#nfLines').innerHTML = form.lines.map((l, k) => `<div class="nline" data-line="${k}">
       <select class="lnCat">${gone(l)}${opts(l.catId)}</select>
       <label class="lnp q">수량<input class="lnQty" type="number" inputmode="decimal" step="any" min="0" value="${esc(l.qty)}"></label>
       <button class="light mini" data-rmline="${k}" aria-label="품목 삭제">×</button>
-      ${l.catId || l.name ? `<label class="lnp">단위<select class="lnUnit">${unitOpts(l)}</select></label><label class="lnp">단가 ($)<input class="lnPrice" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(l.price ?? '')}" placeholder="입력"></label>` : ''}</div>`).join('')
-    + (form.catalog.length ? '' : '<div class="msg warn">등록한 제품이 없습니다. 컴퓨터 앱의 [제품 · 재고]에서 먼저 제품을 등록하세요.</div>');
+      ${l.catId || l.name ? `<label class="lnp">무게<select class="lnUnit">${unitOpts(l)}</select></label><label class="lnp">단가 ($)<input class="lnPrice" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(l.price ?? '')}" placeholder="입력"></label>` : ''}</div>`).join('')
+    + (form.catalog.length ? '' : '<div class="msg warn">등록한 제품이 없습니다. 컴퓨터 앱의 [생산재고]에서 먼저 제품을 등록하세요.</div>');
   renderTotal();
 }
 function renderTotal() {
@@ -435,7 +449,7 @@ async function saveOrder() {
   if (!form.customer) { msg.innerHTML = '<div class="msg err">거래처를 선택하세요.</div>'; return; }
   if (form.lines.some(l => (l.catId || l.name) && !(Number(l.qty) > 0))) { msg.innerHTML = '<div class="msg err">수량이 입력되지 않은 품목이 있습니다. 수량을 입력하거나 품목을 삭제하세요.</div>'; return; }
   const bad = form.lines.find(l => (l.catId || l.name) && (l.price === '' || l.price == null));
-  if (bad) { msg.innerHTML = `<div class="msg err">${bad.catId && !bad.unit ? '단위를 선택하세요.' : '단가를 입력하세요.'}</div>`; return; }
+  if (bad) { msg.innerHTML = `<div class="msg err">${bad.catId && !bad.unit ? '무게를 선택하세요.' : '단가를 입력하세요.'}</div>`; return; }
   const items = form.lines.filter(l => (l.catId || l.name) && Number(l.qty) > 0).map(l => ({ catId: l.catId ? Number(l.catId) : null, name: l.name || '', qty: Number(l.qty), unit: l.unit || '', price: l.price ?? null, taxable: l.taxable ?? null }));
   if (!items.length) { msg.innerHTML = '<div class="msg err">품목을 1개 이상 입력하세요.</div>'; return; }
   const b = $('#nfSave'); b.disabled = true;

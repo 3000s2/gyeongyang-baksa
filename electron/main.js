@@ -37,7 +37,6 @@ function needOnline() {
 const svcCall = async fn => { try { return await fn(); } catch (err) { return { ok: false, error: friendlyError(err) }; } };
 function friendlyError(err) {
   const m = String((err && err.message) || err);
-  if (cloud.isCertError(err) && !/인증서/.test(m)) return cloud.CERT_MSG;
   if (cloud.isNetworkError(err) || /Connection terminated|connect ETIMEDOUT|ECONNRESET/i.test(m)) return '인터넷 연결이 끊겼거나 Supabase에 접속할 수 없습니다. 연결을 확인한 뒤 다시 시도하세요.\n(' + m + ')';
   return m;
 }
@@ -207,8 +206,8 @@ ipcMain.handle('customer-add', (e, data) => svcCall(() => svc.addCustomer(needDb
 ipcMain.handle('customer-update', (e, data) => svcCall(() => svc.updateCustomer(needDb(), data)));
 ipcMain.handle('expense-save', (e, data) => svcCall(() => svc.saveExpense(needDb(), data)));
 ipcMain.handle('po-refund', (e, data) => svcCall(() => svc.refundPO(needDb(), data)));
-ipcMain.handle('stock-add', (e, catalogId, kind, qty, note) => svcCall(() => svc.addStock(needDb(), catalogId, kind, qty, note)));
-ipcMain.handle('stock-delete', (e, moveId) => svcCall(() => svc.deleteStockMove(needDb(), moveId)));
+ipcMain.handle('stock-add', (e, catalogId, kind, rows, note) => svcCall(() => svc.addStockUnits(needDb(), catalogId, kind, rows, note)));
+ipcMain.handle('stock-delete', (e, ids) => svcCall(() => svc.deleteStockMoves(needDb(), ids)));
 
 
 // ============================================================
@@ -753,22 +752,6 @@ ipcMain.handle('cloud-save-config', async (e, conf) => {
     return { ok: true, ...cloud.state() };
   } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
-// DB 서버 인증서(CA) 등록 / 해제
-ipcMain.handle('cloud-ca-choose', async () => {
-  try {
-    const r = await dialog.showOpenDialog(win, { title: 'Supabase 인증서 파일 선택 (prod-ca-....crt)', defaultPath: app.getPath('downloads'), filters: [{ name: '인증서', extensions: ['crt', 'pem', 'cer'] }], properties: ['openFile'] });
-    if (r.canceled || !r.filePaths.length) return { ok: false };
-    const st = fs.statSync(r.filePaths[0]);
-    if (st.size > 64 * 1024) throw new Error('인증서 파일이 너무 큽니다.');
-    const info = await cloud.setCaCert(fs.readFileSync(r.filePaths[0], 'utf8'));
-    if (cloud.getMode() === 'online') afterOnline();
-    return { ok: true, ...info, ...cloud.state() };
-  } catch (err) { return { ok: false, error: err.message }; }
-});
-ipcMain.handle('cloud-ca-clear', async () => {
-  try { await cloud.clearCaCert(); if (cloud.getMode() === 'online') afterOnline(); return { ok: true, ...cloud.state() }; }
-  catch (err) { return { ok: false, error: friendlyError(err) }; }
-});
 // 직원 컴퓨터용 연결 파일 만들기 / 불러오기
 ipcMain.handle('cloud-export-config', async () => {
   try {
@@ -884,13 +867,8 @@ const dbFnError = (err, fn) => /does not exist/.test(String(err && err.message))
 ipcMain.handle('audit-restore', async (e, auditId) => {
   try {
     const db = needOnline();
-    const r = await db.tx(async (t) => {
-      const row = await t.one('SELECT restore_deleted(?) AS r', [Number(auditId)]);
-      const res = typeof row.r === 'string' ? JSON.parse(row.r) : row.r;
-      // 입금 기록만 되돌렸으면 주문의 입금 상태를 다시 계산합니다.
-      if (res.table === 'payment_log' && res.po_id) await svc.recalcPayment(t, Number(res.po_id));
-      return res;
-    });
+    const row = await db.one('SELECT restore_deleted(?) AS r', [Number(auditId)]);
+    const r = typeof row.r === 'string' ? JSON.parse(row.r) : row.r;
     return { ok: true, ...r };
   } catch (err) { return { ok: false, error: dbFnError(err, 'restore_deleted') }; }
 });

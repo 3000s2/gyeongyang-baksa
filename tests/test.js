@@ -1,5 +1,5 @@
 /**
- * 나만의 경영박사 v6.4 — Test Suite
+ * 나만의 경영박사 v6.6 — Test Suite
  *
  * Usage:
  *   npm test
@@ -12,7 +12,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { PGlite } = require('@electric-sql/pglite');
-const { wrapPglite, openSqliteReadonly, toPgParams } = require('../electron/db');
+const { wrapPglite, openSqliteReadonly, toPgParams, openApi } = require('../electron/db');
 const svc = require('../electron/po-service');
 const sync = require('../electron/sync');
 const rai = require('../electron/receipt-ai');
@@ -50,7 +50,8 @@ async function assertRejects(p, re, msg) {
 // ============================================================
 // DB: PGlite 하나를 만들고, 테스트 묶음마다 스키마를 새로 만듭니다.
 // ============================================================
-let pg, db;
+let pg, db, allStatements = [];
+const appStatements = () => { assert(allStatements.length > 60, 'statements'); return allStatements; };
 async function freshDb() {
   if (!pg) { pg = new PGlite(); db = wrapPglite(pg); }
   await pg.exec('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
@@ -77,15 +78,11 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
   await it('외래 키 강제 (없는 고객으로 PO 거부)', async () => {
     await assertRejects(db.run("INSERT INTO purchase_orders (customer_id,order_date) VALUES (999,'2026-01-01')"), /foreign key/i);
   });
-  await it('Supabase 전용 부분: app_desktop 계정, RLS, 영수증 버킷', () => {
+  await it('Supabase 전용 부분: 앱 전용 DB 비밀번호 없음, RLS, 영수증 버킷', () => {
     const sb = SETUP.split('-- ===== SUPABASE ONLY BELOW =====')[1];
-    assert(/CREATE ROLE app_desktop/.test(sb) || /ROLE app_desktop/.test(sb), 'role');
+    assert(!/CREATE ROLE|CHANGE-ME|LOGIN PASSWORD/.test(SETUP), 'no shared DB login');
     for (const t of sync.TABLES) assert(new RegExp(`${t}[^;]*ENABLE ROW LEVEL SECURITY|ENABLE ROW LEVEL SECURITY[^;]*${t}`).test(sb) || sb.includes(`'${t}'`), 'rls ' + t);
     assert(/'receipts'/.test(sb) && /public\s*[,)]?\s*.*false/i.test(sb.replace(/\n/g, ' ')), 'private bucket');
-  });
-  await it('앱이 설정 SQL의 기본 비밀번호를 거부', () => {
-    const m = SETUP.match(/LOGIN PASSWORD '([^']+)'/);
-    assert(m, 'placeholder'); assert(read('electron/cloud.js').includes(m[1]), 'cloud.js refuses ' + m[1]);
   });
 
   // ----------------------------------------------------------
@@ -163,11 +160,11 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
   });
   await it('품목 저장 중 오류가 나면 PO 전체가 취소됨', async () => {
     const before = await count('purchase_orders');
-    await assertRejects(svc.savePO(db, { ...base, items: [{ catId: 999, name: 'x', qty: 1, price: 1 }] }));
+    await assertRejects(svc.savePO(db, { ...base, items: [{ catId: 1, name: 'x', qty: 1e12, price: 1 }] }));
     assertEqual(await count('purchase_orders'), before, 'no partial PO');
   });
   await it('수정 실패 시 기존 품목이 그대로 남음', async () => {
-    await assertRejects(svc.savePO(db, { ...base, id: poId, items: [{ catId: 999, name: 'x', qty: 1, price: 1 }] }));
+    await assertRejects(svc.savePO(db, { ...base, id: poId, items: [{ catId: 1, name: 'x', qty: 1e12, price: 1 }] }));
     assertEqual(await count('po_items', 'po_id=?', [poId]), 2, 'items kept');
   });
   await it('결제 추가 → Partial → Paid', async () => {
@@ -426,7 +423,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     });
     await it('판매 단위: 단위별 단가를 넣고, 재고는 무게(kg)로 빠지고, 환불과 수정도 맞음', async () => {
       const core = await import(require('url').pathToFileURL(path.join(ROOT, 'docs/core.js')).href);
-      assertEqual(APP.match(/const UNITS=(\[.*?\]);/)[1].replace(/'/g, '"'), JSON.stringify(core.UNITS), 'same list on both'); assertEqual(core.UNITS.length, 11, '11 units');
+      assertEqual(APP.match(/const UNITS=(\[.*?\]);/)[1].replace(/'/g, '"'), JSON.stringify(core.UNITS), 'same list on both'); assertEqual(core.UNITS.length, 12, '12 weights');
       for (const [u, kg] of [['400g', 0.4], ['1.5kg', 1.5], ['20kg', 20], ['30lb', 13.608], ['', 1], ['박스', 1]]) assertEqual(Number((await db.one('SELECT round(unit_kg(?),3) AS k', [u])).k), kg, u);
       const products = read('supabase/products.sql'), before = Number((await db.one('SELECT COUNT(*) AS n FROM catalog')).n);
       await pg.exec(products); await pg.exec(products); assertEqual(Number((await db.one('SELECT COUNT(*) AS n FROM catalog')).n), before + 16, '16 products, no duplicates');
@@ -443,6 +440,31 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       await svc.savePO(db, { id: po.id, customerId: cu.id, orderDate: '2026-12-26', items: [{ catId: k.id, name: '맛김치 1kg', unit: '1kg', qty: 3, price: 12, taxable: 0 }, { catId: k.id, name: '맛김치 1kg', unit: '2kg', qty: 3, price: 20, taxable: 0 }] }); assertEqual(await stock(), 11, 'desktop edit: same quantity, other unit');
       const i2 = await db.one("SELECT id FROM po_items WHERE po_id=? AND unit='2kg'", [po.id]); const r = await svc.refundPO(db, { poId: po.id, items: [{ itemId: i2.id, qty: 1 }], date: '2026-12-26', method: '현금', restock: true }); assertEqual(r.total, 20, 'refund'); assertEqual(await stock(), 13, 'one 2kg pack back');
       assertEqual(core.unitPrice({ price: 0, prices: { '1kg': 12 } }, '1kg'), 12, 'price filled'); assertEqual(core.unitPrice({ price: 0, prices: {} }, '2kg'), '', 'blank when not registered');
+    });
+    await it('재고를 판매 단위별로: 입고, 배달, 부족 계산, 실사, 취소, 단위만 바꾼 수정', async () => {
+      const core = await import(require('url').pathToFileURL(path.join(ROOT, 'docs/core.js')).href);
+      const cut = t => t.slice(t.indexOf('// ===== STOCK MATH START'), t.indexOf('// ===== STOCK MATH END')); assertEqual(cut(APP), cut(read('docs/core.js')), 'same rule on both');
+      const k = (await db.one("SELECT id FROM catalog WHERE name='백김치'")).id, of = async () => (await db.query("SELECT unit,SUM(unit_qty) AS q FROM stock_moves WHERE catalog_id=? GROUP BY unit HAVING SUM(unit_qty)<>0 ORDER BY unit<>'',SUM(qty)/SUM(unit_qty)", [k])).map(x => (x.unit || '-') + ':' + x.q).join();
+      const a = await svc.addStockUnits(db, k, 'make', [{ unit: '400g', qty: 10 }, { unit: '1kg', qty: 5 }, { unit: '30lb', qty: 1 }]); assertEqual(await of(), '400g:10,1kg:5,30lb:1', 'by unit'); assertEqual(a.onHand, 22.608, 'total kg');
+      await assertRejects(svc.addStockUnits(db, k, 'use', [{ unit: '400g', qty: 1 }, { unit: '1kg', qty: 6 }]), /1kg: 현재고를 초과/); assertEqual(await of(), '400g:10,1kg:5,30lb:1', 'all or nothing');
+      const mk = async items => (await svc.savePO(db, { customerId: cu.id, orderDate: '2026-12-26', items: items.map(([unit, qty]) => ({ catId: k, name: '백김치 ' + unit, unit, qty, price: 1, taxable: 0 })) })).id;
+      const id = await mk([['1kg', 7], ['400g', 3]]); await J('SELECT set_delivered(?,true) AS r', [id]); assertEqual(await of(), '400g:7,30lb:1', '400g packs do not fill 1kg orders, never below zero');
+      await svc.addStock(db, k, 'make', 3); await J('SELECT set_delivered(?,false) AS r', [id]); assertEqual(await of(), '-:3,400g:10,1kg:5,30lb:1', 'undelivered'); await J('SELECT set_delivered(?,true) AS r', [id]); assertEqual(await of(), '-:1,400g:7,30lb:1', 'the other two 1kg come from stock without a unit');
+      await svc.savePO(db, { id, customerId: cu.id, orderDate: '2026-12-26', items: [{ catId: k, name: '백김치 400g', unit: '400g', qty: 5, price: 1, taxable: 0 }] }); assertEqual(await of(), '-:3,400g:5,1kg:5,30lb:1', 'edited');
+      await svc.savePO(db, { id, customerId: cu.id, orderDate: '2026-12-26', items: [{ catId: k, name: '백김치 2kg', unit: '2kg', qty: 1, price: 1, taxable: 0 }] }); assertEqual(await of(), '-:1,400g:10,1kg:5,30lb:1', 'same weight, other unit');
+      const s = await svc.addStockUnits(db, k, 'set', [{ unit: '', qty: 0 }, { unit: '400g', qty: 8 }, { unit: '1kg', qty: 5 }]); assertEqual(s.moveIds.length, 2, 'only what changed'); assertEqual(await of(), '400g:8,1kg:5,30lb:1', 'counted'); await svc.deleteStockMoves(db, s.moveIds); assertEqual(await of(), '-:1,400g:10,1kg:5,30lb:1', 'undone together');
+      const sh = (h, n) => JSON.stringify(core.stockShort(h, n)); assertEqual(sh({ '400g': 10 }, { '1kg': 2, '400g': 3 }), '{"short":{"1kg":2},"make":2}', 'short by unit'); assertEqual(sh({ '': 2.5 }, { '1kg': 4 }), '{"short":{"1kg":2},"make":2}', 'whole packs'); assertEqual(sh({ '': 5 }, { '': 8 }), '{"short":{"":3},"make":3}', 'no unit');
+    });
+    await it('연결 정보를 앱에 넣으면 로그인만 하면 됨 (npm run connect, secret 키는 거부)', () => {
+      const cp = require('child_process'), keep = ['connection.json', 'docs/connection.json'].map(f => [f, fs.existsSync(path.join(ROOT, f)) ? read(f) : null]);
+      try {
+        const run = (...a) => cp.spawnSync(process.execPath, [path.join(ROOT, 'scripts/set-connection.js'), ...a], { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+        assertEqual(run('https://abcdefghijklmnop.supabase.co', 'sb_' + 'secret_x').status, 1, 'secret refused'); assertEqual(run('https://abcdefghijklmnop.supabase.co/', 'sb_publishable_x').status, 0, 'saved');
+        for (const f of ['connection.json', 'docs/connection.json']) assertEqual(JSON.stringify(JSON.parse(read(f))), '{"supabaseUrl":"https://abcdefghijklmnop.supabase.co","publishableKey":"sb_publishable_x"}', f);
+        const src = read('electron/cloud.js'), get = saved => new Function('fs', 'path', '__dirname', 'readCfg', src.slice(src.indexOf('function buildConfig'), src.indexOf('function isConfigured')) + ';return getConfig();')(fs, path, path.join(ROOT, 'electron'), () => saved);
+        assertEqual(get({}).ref, 'abcdefghijklmnop', 'used on a new computer'); assertEqual(get({ supabaseUrl: 'https://other.supabase.co', publishableKey: 'k', ref: 'other' }).ref, 'other', 'own setting wins');
+      } finally { for (const [f, t] of keep) if (t === null) fs.rmSync(path.join(ROOT, f), { force: true }); else fs.writeFileSync(path.join(ROOT, f), t); }
+      assert(!/!connection\.json/.test(read('package.json')) && /bundledCfg\(\)/.test(read('docs/app.js')), 'shipped to both');
     });
     await it('데이터 초기화 SQL: 확인 문구가 없으면 지우지 않고, 있으면 기록만 지우고 제품과 회사 정보는 유지', async () => {
       const sql = read('supabase/reset-data.sql'), n = async t => Number((await db.one('SELECT COUNT(*) AS n FROM ' + t)).n);
@@ -468,11 +490,11 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       const r = core.stockRows([{ id: 1, name: '가', unit: 'kg' }, { id: 2, name: '나' }], [it2(1, '5.000'), it2(1, -0.1), it2(1, -0.2)],
         [{ payment_status: 'Unpaid', po_items: [it2(1, 3), it2(2, 2), it2(null, 9)] }, { payment_status: 'Cancelled', po_items: [it2(1, 50)] }, { payment_status: 'Paid', order_status: 'rejected', po_items: [it2(2, 7)] }]);
       assertEqual(r.map(x => [x.name, x.have, x.need, x.make].join(':')).join(','), '나:0:2:2,가:4.7:3:0', 'rows');
-      assert(/data-tab="stock"/.test(read('docs/index.html')) && /rpc\('add_stock'/.test(read('docs/orders.js')) && /rpc\('delete_stock_move'/.test(read('docs/orders.js')), 'wired with undo');
+      assert(/data-tab="stock"/.test(read('docs/index.html')) && /rpc\('add_stock_units'/.test(read('docs/orders.js')) && /rpc\('delete_stock_moves'/.test(read('docs/orders.js')), 'wired with undo');
     });
     await it('현황: 배달하지 않은 주문과 재고를 비교해 생산 필요 수량을 보여 주고, 주문 입력에는 재고 안내가 없음', async () => {
       // 화면 함수를 그대로 실행합니다. (김치 5kg 있음, 3일 늦은 3kg + 날짜 미정 1kg + 열흘 뒤 4kg)
-      const src = APP.match(/function pageOf[^\n]+/)[0] + 'const renderPager=()=>"";' + APP.slice(APP.indexOf('function dueText(d){'), APP.indexOf('window.refreshDash=async'));
+      const src = APP.slice(APP.indexOf('// ===== STOCK MATH START'), APP.indexOf('async function loadStock')).replace(/^const byUnit.*$/m, '') + APP.match(/const UNITS=.*/)[0] + APP.match(/function pageOf[^\n]+/)[0] + 'const renderPager=()=>"";' + APP.slice(APP.indexOf('function dueText(d){'), APP.indexOf('window.refreshDash=async'));
       const box = {}; const T = '2026-12-26';
       const run = new Function('window', '$', 'esc', 'fQ', 'fN', 'today', 'D', src + ";_mkData=D;return k=>{dashMake(k)}".replace('dashMake', 'window.dashMake'));
       const show = run({}, () => box, String, (q, u) => q + (u || ''), String, () => T, { stock: [{ id: 1, name: '김치', unit: 'kg', on_hand: 5 }],
@@ -536,6 +558,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
   };
   const nParams = sql => { let n = 0, inStr = false; for (const c of sql) { if (c === "'") inStr = !inStr; else if (c === '?' && !inStr) n++; } return n; };
   const stmts = extractSql();
+  allStatements = stmts.map(x => ({ line: x.line, sqls: expand(x.sql) }));
   await freshDb();
   await pg.exec(read('seed-data.sql'));
   await it('샘플 데이터(seed-data.sql)가 PostgreSQL에 들어감', async () => {
@@ -700,34 +723,30 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     const u = typeof r.u === 'string' ? JSON.parse(r.u) : r.u;
     assertEqual(Number(u.receipt_bytes), 400000, 'receipt bytes'); assertEqual(Number(u.storage_bytes), 401000, 'all buckets');
     assertEqual(Number(u.storage_count), 3, 'count'); assert(Number(u.db_bytes) > 0, 'db size');
-    assert(/SECURITY DEFINER/.test(fnSql) && /GRANT EXECUTE ON FUNCTION app_usage\(\) TO app_desktop, authenticated/.test(SETUP), 'grant');
+    assert(/SECURITY DEFINER/.test(fnSql) && /GRANT EXECUTE ON FUNCTION app_usage\(\) TO authenticated/.test(SETUP), 'grant');
   });
 
   // ----------------------------------------------------------
   section('Supabase 연결 설정 (electron/cloud.js의 주소 해석)');
   {
-    // cloud.js는 electron을 불러오므로, 주소 해석 함수만 꺼내서 검사합니다.
+    // cloud.js는 electron을 불러오므로, 필요한 함수만 꺼내서 검사합니다.
     const src = read('electron/cloud.js');
-    const fnSrc = src.slice(src.indexOf('function parsePoolerUri'), src.indexOf('function getConfig'));
-    const ctx = {}; new Function('ctx', 'URL', 'DEFAULT_APP_PASSWORD', fnSrc + '; ctx.parsePoolerUri=parsePoolerUri; ctx.buildConfig=buildConfig;')(ctx, URL, 'CHANGE-ME-앱비밀번호');
-    const uri = 'postgresql://postgres.abcdefghij:[YOUR-PASSWORD]@aws-1-ca-central-1.pooler.supabase.com:5432/postgres';
-    await it('Session pooler 주소에서 프로젝트 ID와 서버 주소를 꺼냄', () => {
-      const p = ctx.parsePoolerUri(uri);
-      assertEqual(p.ref, 'abcdefghij', 'ref'); assertEqual(p.host, 'aws-1-ca-central-1.pooler.supabase.com', 'host');
+    const buildConfig = new Function(src.slice(src.indexOf('function buildConfig'), src.indexOf('function getConfig')) + '; return buildConfig;')();
+    await it('Project URL과 Publishable key만으로 연결 (주소는 여러 형태를 받음)', () => {
+      for (const url of ['https://abcdefghijklmnop.supabase.co', 'abcdefghijklmnop.supabase.co/', ' abcdefghijklmnop ', 'https://abcdefghijklmnop.supabase.co/rest/v1/']) assertEqual(buildConfig({ url, publishableKey: 'sb_publishable_abc' }).supabaseUrl, 'https://abcdefghijklmnop.supabase.co', url);
+      assertEqual(Object.keys(buildConfig({ url: 'abcdefghijklmnop', publishableKey: 'sb_publishable_abc' })).join(), 'supabaseUrl,publishableKey,ref', 'nothing secret is kept');
     });
-    await it('app_desktop 계정 주소를 만들고 비밀번호의 특수 문자를 인코딩', () => {
-      const c = ctx.buildConfig({ poolerUri: uri, appPassword: 'p@ss:w/rd#1', publishableKey: 'sb_publishable_abc' });
-      assertEqual(c.supabaseUrl, 'https://abcdefghij.supabase.co', 'url');
-      assertEqual(c.dbUri, 'postgresql://app_desktop.abcdefghij:p%40ss%3Aw%2Frd%231@aws-1-ca-central-1.pooler.supabase.com:5432/postgres', 'dbUri');
-      assertEqual(decodeURIComponent(new URL(c.dbUri.replace('postgresql:', 'http:')).password), 'p@ss:w/rd#1', 'roundtrip');
+    await it('잘못된 입력 거부 (다른 주소, 키 누락, secret 키)', () => {
+      const jwt = role => 'eyJhbGciOiJIUzI1NiJ9.' + Buffer.from(JSON.stringify({ role })).toString('base64url') + '.x', url = 'https://abcdefghijklmnop.supabase.co';
+      for (const b of [{ url: 'https://evil.example.com', publishableKey: 'sb_publishable_a' }, { url: 'postgresql://postgres.abc:pw@aws-1.pooler.supabase.com:5432/postgres', publishableKey: 'sb_publishable_a' }, { url: '', publishableKey: 'sb_publishable_a' },
+        { url, publishableKey: '' }, { url, publishableKey: 'sb_' + 'secret_abc' }, { url, publishableKey: jwt('service' + '_role') }]) { let f = false; try { buildConfig(b); } catch (e) { f = true; } assert(f, JSON.stringify(b).slice(0, 80)); }
+      assertEqual(buildConfig({ url, publishableKey: jwt('anon') }).ref, 'abcdefghijklmnop', 'legacy anon key is fine');
     });
-    await it('잘못된 입력 거부 (직접 연결 주소, 기본 비밀번호, 키 누락)', () => {
-      const bad = [
-        { poolerUri: 'postgresql://postgres:pw@db.abc.supabase.co:5432/postgres', appPassword: 'x', publishableKey: 'sb_publishable_a' },
-        { poolerUri: uri, appPassword: 'CHANGE-ME-앱비밀번호', publishableKey: 'sb_publishable_a' },
-        { poolerUri: uri, appPassword: 'x', publishableKey: 'sb_secret_abc' }
-      ];
-      for (const b of bad) { let f = false; try { ctx.buildConfig(b); } catch (e) { f = true; } assert(f, JSON.stringify(b).slice(0, 60)); }
+    await it('컴퓨터에 DB 비밀번호를 남기지 않음 (예전 값은 지우고, 연결 파일에도 없음)', () => {
+      assert(/dropOldSecrets\(\);/.test(src) && /delete c\.dbUri; delete c\.caCert; writeCfg\(c\)/.test(src), 'old secrets removed after connecting');
+      assert(!/dbUri|assword/.test(src.slice(src.indexOf('function exportConfigObject'), src.indexOf('function importConfigObject'))), 'export file');
+      const pkg = require('../package.json'); assert(!pkg.dependencies.pg, 'no direct PostgreSQL driver');
+      for (const f of ['electron/cloud.js', 'electron/db.js', 'electron/main.js', 'src/app.js']) assert(!/pooler|app_desktop/.test(read(f)), f);
     });
     await it('Supabase 클라이언트가 만들어짐 (Electron 45의 Node에는 WebSocket이 기본 포함)', () => {
       const fnSrc2 = src.slice(src.indexOf('function clientOptions'), src.indexOf('function client()'));
@@ -747,6 +766,78 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     await it('비밀 키(secret/service_role)는 앱 코드 어디에도 쓰지 않음', () => {
       for (const f of ['electron/main.js', 'electron/cloud.js', 'electron/preload.js', 'src/app.js', 'docs/app.js', 'docs/core.js', 'supabase/functions/analyze-receipt/index.ts']) assert(!/service_role|sb_secret_[A-Za-z0-9]/.test(read(f)), f);
     });
+  }
+
+  // ----------------------------------------------------------
+  section('로그인만으로 접속 (app_sql, 사용자 권한)');
+  {
+    // Supabase와 같은 역할과 저장소를 만들고 setup.sql 전체를 실행합니다. 요청은 PostgREST처럼 로그인 토큰을 넣고 authenticated 역할로 실행합니다.
+    const p = new PGlite();
+    await p.exec(`CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE ROLE authenticator LOGIN NOINHERIT; GRANT anon, authenticated, service_role TO authenticator; CREATE PUBLICATION supabase_realtime;
+      CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text primary key,name text,public boolean); CREATE TABLE storage.objects(bucket_id text,name text,metadata jsonb,created_at timestamptz default now()); ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+      CREATE SCHEMA auth; CREATE TABLE auth.users(email text);`);
+    await p.exec(SETUP); await p.exec(SETUP);
+    const as = role => async (name, args) => {
+      try {
+        return await p.transaction(async t => {
+          await t.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify({ email: 'staff@shop.ca', role })]);
+          await t.exec('SET LOCAL ROLE ' + role);
+          const keys = Object.keys(args);
+          const r = await t.query(`SELECT ${name}(${keys.map((k, i) => `${k} => $${i + 1}`).join(',')}) AS r`, keys.map(k => typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k]));
+          return { data: JSON.parse(JSON.stringify(r.rows[0].r)), error: null };
+        });
+      } catch (e) { return { data: null, error: { message: e.message, code: e.code } }; }
+    };
+    const api = openApi(as('authenticated'));
+    await it('컴퓨터 앱의 모든 저장이 로그인 권한만으로 동작하고, 결과가 계산 규칙과 같음', async () => {
+      const c = await svc.addCustomer(api, { name: "O'Brien \\ 김치?", phone: '1', address: '#2', note: '땅콩' }); assertEqual((await api.one('SELECT name FROM customers WHERE id=?', [c.id])).name, "O'Brien \\ 김치?", 'quotes, backslash and ? are values');
+      await api.run('INSERT INTO catalog (name,price,note,unit,taxable,prices) VALUES (?,?,?,?,?,?)', ['맛김치', 0, null, 'kg', 0, '{"1kg":12}']); const k = (await api.one("SELECT id FROM catalog WHERE name='맛김치'")).id;
+      await svc.addStock(api, k, 'make', 10);
+      const items = [{ catId: k, name: '맛김치 1kg', unit: '1kg', qty: 2, price: 12, taxable: 0 }, { catId: '', name: '제육', qty: 1.5, price: 9.99, taxable: 1 }], d = { customerId: c.id, orderDate: '2026-12-26', deliveryDate: '', discount: 7, discountType: '%', hstRate: 13, items };
+      const o = await svc.savePO(api, d), t = svc.calcTotals(items, 7, '%', 13); for (const f of ['subtotal', 'discountAmount', 'net', 'hst', 'total']) assertEqual(o[f], t[f], f);
+      const v = async () => (await api.one('SELECT row_version FROM purchase_orders WHERE id=?', [o.id])).row_version;
+      await assertRejects(svc.savePO(api, { ...d, id: o.id, version: 99 }), /먼저 변경/);
+      await svc.addPayment(api, o.id, 5, '2026-12-26', '현금'); await api.query('SELECT set_delivered(?,?) AS r', [o.id, true]);
+      await svc.savePO(api, { ...d, id: o.id, version: await v(), items: [{ ...items[0], qty: 4 }] });
+      assertEqual((await api.one('SELECT SUM(qty) AS q FROM stock_moves')).q, 6, 'stock follows the edit'); assertEqual((await api.one('SELECT payment_status AS s FROM purchase_orders WHERE id=?', [o.id])).s, 'Partial', 'payment status');
+      const its = await api.query('SELECT id FROM po_items WHERE po_id=?', [o.id]); const rf = await svc.refundPO(api, { poId: o.id, items: [{ itemId: its[0].id, qty: 1 }], date: '2026-12-26', method: '현금' }); await assertRejects(svc.savePO(api, { ...d, id: o.id }), /환불이 등록된/); await svc.deletePO(api, rf.id);
+      const e = await svc.saveExpense(api, { name: 'x', date: '2026-12-26', amount: 10, hst: 1.3, items: [{ description: 'A', qty: 0.385, unit_price: 5, amount: 1.93 }] }); await svc.saveExpense(api, { id: e.id, name: 'x', date: '2026-12-26', amount: 12, hst: 1.3, items: [{ description: 'A', qty: 0.385, unit_price: 5, amount: 1.93 }] });
+      assertEqual((await api.query("SELECT action FROM audit_log WHERE table_name='expense_items'")).length, 1, 'unchanged items are left alone');
+      assertEqual((await api.query('SELECT DISTINCT actor FROM audit_log')).map(x => x.actor).join(), 'staff@shop.ca', 'the server writes who did it');
+      const del = await api.run('DELETE FROM purchase_orders WHERE id=?', [o.id]); assertEqual(del.changes, 1, 'changes'); const a = await api.one("SELECT id FROM audit_log WHERE table_name='purchase_orders' AND action='DELETE' ORDER BY id DESC LIMIT 1"); await api.one('SELECT restore_deleted(?) AS r', [a.id]);
+      assertEqual((await api.one('SELECT paid_amount AS p FROM purchase_orders WHERE id=?', [o.id])).p, 5, 'restored');
+    });
+    await it('앱 화면의 모든 SQL이 서버의 허용 목록을 통과함', async () => {
+      const bad = []; for (const x of appStatements()) for (const sql of x.sqls) { const n = (sql.replace(/'[^']*'/g, '').match(/\?/g) || []).length; try { await api._exec(api.h, sql, Array(n).fill(null)); } catch (e) { if (/허용되지 않는|syntax|does not exist|개수/.test(e.message)) bad.push(x.line + ': ' + e.message); } }
+      assertEqual(bad.join(' | '), '', 'all allowed');
+      for (const f of ['electron/main.js', 'electron/po-service.js', 'electron/sync.js']) assert(!/\.tx\(async/.test(read(f)), f + ' has no multi-step saves');
+    });
+    await it('위험한 SQL은 서버에서도 거부 (권한 바꾸기, 기록 이름 속이기, 시스템 함수, 여러 문장)', async () => {
+      for (const sql of ["SELECT set_config('role','service_role',true)", "SELECT set_config('request.jwt.claims','{}',true) FROM customers", 'SELECT pg_sleep(1)', 'SELECT * FROM auth.users', 'SELECT * FROM customers, auth.users', 'SELECT * FROM storage.objects', 'SELECT 1; DROP TABLE customers', 'DROP TABLE customers', 'TRUNCATE customers',
+        "SELECT 1 FROM customers -- x", 'SELECT "set_config"(1)', "SELECT pg_catalog.set_config('role','x',true)", "SELECT set_config\n('role','x',true)", "SELECT E'\\'' FROM customers", "SELECT U&'x' FROM customers", 'SELECT $$x$$', "SELECT query_to_xml('select 1',true,true,'')", 'WITH x AS (DELETE FROM customers RETURNING *) SELECT * FROM x', "SELECT version()", 'SET ROLE service_role', "DELETE FROM audit_log", "UPDATE audit_log SET actor='x'", "INSERT INTO audit_log (action,table_name) VALUES ('x','y')", "SELECT restore_row('customers','{}')", 'SELECT * FROM customers INTO x'])
+        await assertRejects(api._exec(api.h, sql, []), /./, sql);
+      await assertRejects(api.query('SELECT 1 FROM customers WHERE id=?', []), /개수/); assert(Number((await api.one('SELECT COUNT(*) AS n FROM customers')).n) === 1, 'nothing was dropped');
+      await assertRejects(api.tx(async t => { await t.run("UPDATE customers SET note='a'"); await t.run("UPDATE customers SET note='b'"); }), /한 문장만/);
+    });
+    await it('로그인하지 않으면(anon) 아무 함수도 부를 수 없음', async () => {
+      const anon = as('anon'); for (const [n, a] of [['app_sql', { p_sql: 'SELECT * FROM customers' }], ['save_po', { p: {} }], ['save_expense', { p: {} }], ['import_data', { p: {} }], ['app_columns', {}]]) { const r = await anon(n, a); assert(r.error && /permission denied/.test(r.error.message), n + ' ' + JSON.stringify(r)); }
+    });
+    await it('로컬 백업과 복원도 로그인 권한으로 동작 (나눠 읽기 포함)', async () => {
+      await p.exec("INSERT INTO expenses (name,amount,date) SELECT 'e'||n, n, '2026-12-01' FROM generate_series(1,1500) n");
+      const f = path.join(TMP, 'api.sqlite'), n = await sync.backupToSqlite(api, f); assertEqual(n.expenses, 1501, 'more than one page');
+      await assertRejects(sync.importFromSqlite(api, f), /이미 데이터가/); const direct = await as('authenticated')('import_data', { p: { customers: [] } }); assert(/이미 데이터가/.test(direct.error.message), 'server refuses too');
+      await p.exec(read('supabase/reset-data.sql').replace("v_confirm TEXT := ''", "v_confirm TEXT := '초기화'").replace(':= FALSE', ':= TRUE')); await p.exec('DELETE FROM catalog');
+      const r = await sync.importFromSqlite(api, f); assertEqual([r.tables.expenses, r.tables.customers, r.tables.po_items].join(), '1501,1,1', 'restored');
+      assert((await svc.addCustomer(api, { name: '새 거래처' })).id > 1, 'next id'); assertEqual((await api.one('SELECT SUM(qty) AS q FROM stock_moves')).q, 6, 'stock');
+    });
+    await it('업데이트하는 동안 예전 컴퓨터 앱도 동작하고, 차단 SQL을 실행하면 막힘', async () => {
+      await p.exec("CREATE ROLE app_desktop LOGIN PASSWORD 'x'"); await p.exec(SETUP);
+      const q = async sql => { await p.exec('SET ROLE app_desktop'); try { return await p.query(sql); } finally { await p.exec('RESET ROLE'); } };
+      assert((await q('SELECT * FROM customers')).rows.length === 2, 'old app reads'); await q("INSERT INTO catalog (name,price) VALUES ('예전 앱',1)"); await q("SELECT add_customer('예전')"); await assertRejects(q("DELETE FROM audit_log"), /denied/);
+      await p.exec(read('supabase/disable-old-login.sql')); await assertRejects(q('SELECT * FROM customers'), /denied/); await p.exec(SETUP); await assertRejects(q('SELECT * FROM customers'), /denied/, 'stays off after re-running setup');
+      assert((await api.query('SELECT * FROM customers')).length === 3, 'new app unaffected');
+    });
+    await p.close();
   }
 
   // ----------------------------------------------------------
@@ -896,7 +987,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       assert(!/CREATE POLICY receipts_staff_update/.test(sb), 'no update policy');
       assert(/receipts_staff_delete[\s\S]*NOT EXISTS[\s\S]*public\.expenses/.test(sb), 'delete only unattached photos');
       assert(/receipts_staff_insert[\s\S]*name ~ '\^\[0-9\]\{4\}\/\[0-9\]\{2\}\//.test(sb), 'path format');
-      assert(/REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_log FROM app_desktop, authenticated/.test(sb) && /audit_read ON audit_log FOR SELECT/.test(sb), 'audit read-only');
+      assert(/REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_log FROM authenticated/.test(sb) && /audit_read ON audit_log FOR SELECT/.test(sb), 'audit read-only');
     });
     await it('사진 삭제 규칙: Expense에 연결된 사진만 보호 (여러 장 경로 포함)', async () => {
       await freshDb();
@@ -963,6 +1054,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     assert(/rpc\/keep_alive/.test(y) && /secrets\.SUPABASE_URL/.test(y) && /secrets\.SUPABASE_PUBLISHABLE_KEY/.test(y), 'secrets');
     assert(!/sb_publishable_[A-Za-z0-9]{6,}|sb_secret_|supabase\.co\/?["' ]/.test(y.replace(/https:\/\/<프로젝트ID>\.supabase\.co/, '')), 'no real values in file');
     assert(/workflows\/supabase-keepalive\.yml\/enable/.test(y), 'keeps itself enabled');
+    assert(/docs\/connection\.json/.test(y) && /actions\/checkout@/.test(y), 'reads the bundled connection');
     assert(require('../package.json').build.files.includes('!.github/**'), 'not packaged');
   });
   await it('실시간 반영: 테이블이 Realtime에 등록되고, 화면이 바뀐 표에 맞춰 새로 고침', () => {
@@ -1011,25 +1103,6 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     assert(/api\.updateCustomer\(\{id,[^}]*version:\$\('#editVer'\)/.test(APP), 'customer');
     assert(/UPDATE catalog SET name=\?,price=\?,note=\?,unit=\?,taxable=\?,prices=\? WHERE id=\? AND row_version=\?/.test(APP), 'catalog');
   });
-  {
-    const dbm = require('../electron/db');
-    const src = read('electron/cloud.js');
-    const parseCaCert = new Function('crypto', src.slice(src.indexOf('function parseCaCert'), src.indexOf('// 인증서를 등록하기 전에')) + '; return parseCaCert;')(require('crypto'));
-    await it('인증서 등록 시: CA 인증서만 받고, 형식이 아니면 거부', () => {
-      const ca = read('tests/fixtures/test-ca.pem');
-      const i = parseCaCert('\ufeff' + ca);
-      assert(/Gyeongyang Test Root CA/.test(i.subject) && i.count === 1 && /-----BEGIN CERTIFICATE-----/.test(i.pem), 'parsed');
-      let f = false; try { parseCaCert(read('tests/fixtures/test-leaf.pem')); } catch (e) { f = /CA 인증서가 아닙니다/.test(e.message); } assert(f, 'leaf rejected');
-      f = false; try { parseCaCert('hello'); } catch (e) { f = /형식이 아닙니다/.test(e.message); } assert(f, 'garbage rejected');
-    });
-    await it('인증서가 있으면 서버 확인(verify-full), 없으면 암호화만', () => {
-      assertEqual(JSON.stringify(dbm.sslOptions('PEM')), JSON.stringify({ ca: 'PEM', rejectUnauthorized: true }), 'verify');
-      assertEqual(JSON.stringify(dbm.sslOptions('')), JSON.stringify({ rejectUnauthorized: false }), 'encrypt only');
-      for (const code of ['SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED']) assert(dbm.isCertError({ code, message: 'x' }), code);
-      assert(!dbm.isCertError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' }), 'network is not cert');
-      assert(/openPg\(c\.dbUri, \{ ca: c\.caCert \}\)/.test(src), 'connectOnline uses CA');
-    });
-  }
 
   // ----------------------------------------------------------
   section('제거된 기능 확인');
@@ -1200,7 +1273,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     const rows = (await pg.query('SELECT name,bytes FROM orphan_receipts(30)')).rows;
     assertEqual(rows.map(r => r.name).join(','), '2026/01/orphan.jpg', 'only the real orphan');
     await pg.exec('DROP SCHEMA storage CASCADE');
-    assert(/GRANT EXECUTE ON FUNCTION orphan_receipts\(INTEGER\) TO app_desktop, authenticated/.test(sb) && /REVOKE ALL ON FUNCTION orphan_receipts\(INTEGER\) FROM PUBLIC, anon/.test(sb), 'grants');
+    assert(/GRANT EXECUTE ON FUNCTION orphan_receipts\(INTEGER\) TO authenticated/.test(sb) && /REVOKE ALL ON FUNCTION orphan_receipts\(INTEGER\) FROM PUBLIC, anon/.test(sb), 'grants');
     const main = read('electron/main.js');
     assert(/backupNow\('login'\)\.then\(autoCleanupReceipts\)/.test(main), 'auto cleanup after login backup');
   });
@@ -1297,11 +1370,11 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
   });
   await it('권한과 화면: 되돌리기·완전 삭제 버튼, restore_row는 직접 부를 수 없음', () => {
     const sb = SETUP.split('-- ===== SUPABASE ONLY BELOW =====')[1];
-    assert(/GRANT EXECUTE ON FUNCTION restore_deleted\(BIGINT\), purge_deleted\(BIGINT\) TO app_desktop, authenticated/.test(sb), 'grant');
-    assert(/REVOKE ALL ON FUNCTION restore_row\(TEXT, JSONB\) FROM PUBLIC, anon, authenticated, app_desktop/.test(sb), 'restore_row private');
+    assert(/GRANT EXECUTE ON FUNCTION restore_deleted\(BIGINT\), purge_deleted\(BIGINT\) TO authenticated/.test(sb), 'grant');
+    assert(/REVOKE ALL ON FUNCTION restore_row\(TEXT, JSONB\) FROM PUBLIC, anon, authenticated/.test(sb), 'restore_row private');
     assert(APP.includes('onclick="auditRestore(${x.id})"') && APP.includes('onclick="auditPurge(${x.id})"'), 'buttons');
     const pre = read('electron/preload.js'); assert(/auditRestore:/.test(pre) && /auditPurge:/.test(pre), 'preload');
-    assert(/res\.table === 'payment_log' && res\.po_id\) await svc\.recalcPayment/.test(read('electron/main.js')), 'payment restore recalculates');
+    assert(/a\.table_name = 'payment_log' THEN PERFORM recalc_payment/.test(SETUP), 'payment restore recalculates');
   });
 
   // ----------------------------------------------------------
@@ -1349,7 +1422,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     });
     await it('권한: 추천 함수는 로그인한 사용자와 앱 계정만', () => {
       const sb = SETUP.split('-- ===== SUPABASE ONLY BELOW =====')[1];
-      assert(/GRANT EXECUTE ON FUNCTION norm_name\(TEXT\), same_shop\(TEXT, TEXT\), suggest_category\(TEXT, TEXT\) TO app_desktop, authenticated/.test(sb), 'grant');
+      assert(/GRANT EXECUTE ON FUNCTION norm_name\(TEXT\), same_shop\(TEXT, TEXT\), suggest_category\(TEXT, TEXT\) TO authenticated/.test(sb), 'grant');
     });
   }
 
@@ -1448,7 +1521,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     await it('미수금: 거래처별 합계와 주문 (오래된 주문부터)', async () => {
       const g = await J("SELECT unpaid_by_customer('') AS r");
       assertEqual(g.length, 1, 'only customers who owe'); assertEqual(g[0].name, '이영희', 'who'); assertEqual(g[0].owed, 10, 'owed');
-      await db.run("INSERT INTO payment_log (po_id,amount,date) VALUES (?,3,'2026-12-25')", [b1]); await svc.recalcPayment(db, b1);
+      await db.run("INSERT INTO payment_log (po_id,amount,date) VALUES (?,3,'2026-12-25')", [b1]); await db.one('SELECT recalc_payment(?) AS r', [b1]);
       assertEqual((await J("SELECT unpaid_by_customer('416') AS r"))[0].owed, 7, 'partial + search by phone');
       assertEqual((await J("SELECT unpaid_by_customer('없는이름') AS r")).length, 0, 'search');
     });
@@ -1480,7 +1553,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       assertEqual((await J("SELECT order_form('647') AS r")).customers.length, 1, 'phone search');
     });
     await it('권한: 함수는 로그인한 사용자 권한으로 실행 (SECURITY DEFINER 아님), anon 차단', () => {
-      const fns = ['recalc_payment', 'add_payment', 'delete_payment', 'pay_orders', 'set_delivered', 'create_po', 'update_po', 'refund_po', 'check_po_editable', 'hst_of', 'unit_kg', 'add_customer', 'update_customer', 'unique_customer_name', 'stock_sync_po', 'add_stock', 'delete_stock_move', 'delivery_summary', 'delivery_orders', 'unpaid_by_customer', 'order_form'];
+      const fns = ['recalc_payment', 'add_payment', 'delete_payment', 'pay_orders', 'set_delivered', 'create_po', 'update_po', 'refund_po', 'check_po_editable', 'hst_of', 'unit_kg', 'stock_of', 'add_stock_units', 'delete_stock_moves', 'add_customer', 'update_customer', 'unique_customer_name', 'stock_sync_po', 'add_stock', 'delete_stock_move', 'delivery_summary', 'delivery_orders', 'unpaid_by_customer', 'order_form'];
       const sb = SETUP.split('-- ===== SUPABASE ONLY BELOW =====')[1];
       for (const f of fns) {
         const body = SETUP.slice(SETUP.indexOf('CREATE OR REPLACE FUNCTION ' + f + '('), SETUP.indexOf('$$;', SETUP.indexOf('CREATE OR REPLACE FUNCTION ' + f + '(')));

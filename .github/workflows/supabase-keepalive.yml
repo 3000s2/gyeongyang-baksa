@@ -2,7 +2,8 @@
 # Supabase 무료 플랜은 1주일 동안 DB 활동이 적으면 프로젝트를 일시 정지합니다.
 # 이 작업이 하루 한 번 DB 함수 keep_alive()를 불러서 가볍게 읽습니다. (GitHub Actions: 공개 저장소는 무료)
 #
-# 처음 한 번 설정: GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret
+# 연결 정보는 docs/connection.json(npm run connect로 만든 파일)에서 읽습니다. 그 파일을 쓰지 않으면 아래처럼 Secrets에 넣습니다.
+# GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret
 #   SUPABASE_URL              = https://<프로젝트ID>.supabase.co
 #   SUPABASE_PUBLISHABLE_KEY  = sb_publishable_...   (secret 키는 넣지 마세요)
 name: Supabase keep-alive
@@ -21,14 +22,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
       - name: Supabase DB에 가벼운 요청 보내기
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
-            echo "::error::저장소 Secrets에 SUPABASE_URL과 SUPABASE_PUBLISHABLE_KEY를 넣어 주세요."
-            exit 1
+            if [ -f docs/connection.json ]; then
+              SUPABASE_URL=$(jq -r '.supabaseUrl // empty' docs/connection.json)
+              SUPABASE_KEY=$(jq -r '.publishableKey // empty' docs/connection.json)
+            fi
+          fi
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            # 아직 설정하지 않은 경우: 매일 실패 이메일을 보내지 않고 경고만 남깁니다.
+            echo "::warning::일시 정지 방지가 설정되지 않았습니다. npm run connect를 실행해서 올리거나, Secrets에 SUPABASE_URL과 SUPABASE_PUBLISHABLE_KEY를 넣어 주세요."
+            exit 0
           fi
           for i in 1 2 3; do
             code=$(curl -sS -o /tmp/r.txt -w '%{http_code}' -X POST "${SUPABASE_URL%/}/rest/v1/rpc/keep_alive" \

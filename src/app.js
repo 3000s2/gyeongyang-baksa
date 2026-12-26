@@ -1,4 +1,4 @@
-// 나만의 경영박사 v6.4
+// 나만의 경영박사 v6.6
 // SQL 작성 규칙: 이 파일의 SQL은 Supabase(PostgreSQL)와 오프라인 사본(SQLite)에서 모두 실행됩니다.
 // 그래서 두 DB에서 같은 뜻인 문법만 씁니다. 예) 월: SUBSTR(date,1,7) / 검색: LOWER(col) LIKE LOWER(?) / 새 id: INSERT ... RETURNING id
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
@@ -183,7 +183,7 @@ if(window.api?.onMenuAction){
           <h4>환불 · 반품</h4><p>주문 상세 화면에서 [환불 · 반품]을 누르고 반품 수량 또는 환불 금액을 입력합니다. 해당 금액은 매출과 매출 HST에서 차감됩니다. 매입한 물품을 반품하고 환불받은 경우에는 지출 등록 화면에서 거래 유형을 '매입 환불'로 선택합니다.</p>
           <h4>미수금</h4><p>거래처별 미수금을 집계합니다. 여러 주문을 선택하여 일괄 입금 처리할 수 있으며, 오래된 주문부터 순서대로 충당됩니다.</p>
           <h4>지출</h4><p>지출을 비용 항목(T2125)별로 기록합니다. [영수증 자동 입력]을 이용하면 영수증 사진에서 상호, 날짜, 금액, HST를 자동으로 인식합니다. 휴대폰 앱에서 촬영한 영수증도 이 화면에서 확인합니다.</p>
-          <h4>제품 · 재고</h4><p>판매 제품과 단가를 등록하고 제품별 HST 적용 여부를 설정합니다. 생산한 수량은 [생산 입고]로 등록합니다. 현재고에서 미배달 주문 수량을 뺀 가용 재고와 부족 수량을 표시하며, 배달 완료 처리 시 재고가 자동으로 차감됩니다.</p>
+          <h4>생산재고</h4><p>판매 제품과 단가를 등록하고 제품별 HST 적용 여부를 설정합니다. 생산한 수량은 [생산 입고]로 등록합니다. 현재고에서 미배달 주문 수량을 뺀 가용 재고와 부족 수량을 표시하며, 배달 완료 처리 시 재고가 자동으로 차감됩니다.</p>
           <h4>거래처</h4><p>이름, 전화, 주소, 특이사항을 등록합니다. 동명의 거래처는 A, B, C를 붙여 구분합니다. 특이사항은 해당 거래처의 주문을 등록할 때 알림으로 표시되므로 알레르기 등 주의할 내용을 입력하세요. 주문 이력이 있는 거래처는 삭제할 수 없으며 숨김 처리할 수 있습니다.</p>
           <h4>거래처 분석</h4><p>거래처별 매출과 최다 주문 품목을 분석합니다.</p>
           <h4>세무 자료</h4><p>매출, 비용 항목별 지출(T2125), 매출 HST와 매입 HST를 집계하여 엑셀로 내보냅니다. 공제액과 납부액은 회계사가 산정합니다.</p>
@@ -318,13 +318,14 @@ function drawMake(){const box=$('#dashMk');if(!box)return;
   const inR=orders.filter(o=>_mk==='all'||o.due.n===null||o.due.n<=Number(_mk)),out=orders.length-inR.length;
   const need={};
   for(const o of inR)for(const i of o.items){const k=i.cat||'x'+i.pname,s=_mkData.stock.find(x=>x.id===i.cat);
-    const n=need[k]=need[k]||{name:s?s.name:i.pname,unit:s?s.unit:'',q:0,have:s?s.on_hand:0,by:{}};n.q+=Number(i.sq??i.qty);if(i.pu)n.by[i.pu]=(n.by[i.pu]||0)+Number(i.qty);}
-  const packs=n=>Object.keys(n.by).sort((a,b)=>UNITS.indexOf(a)-UNITS.indexOf(b)).map(u=>esc(u)+' × '+esc(fQ(n.by[u]))).join(', ');
-  const list=Object.values(need).map(n=>({...n,make:Math.max(Math.round((n.q-n.have)*1000)/1000,0)})).sort((a,b)=>(b.make>0)-(a.make>0)||a.name.localeCompare(b.name));
+    const n=need[k]=need[k]||{name:s?s.name:i.pname,unit:s?s.unit:'',q:0,have:s?s.on_hand:0,haveU:s?s.haveU||{'':s.on_hand}:{},by:{}};
+    n.q+=Number(i.sq??i.qty);const u=i.pu||'';n.by[u]=Math.round(((n.by[u]||0)+Number(i.qty))*1000)/1000;}
+  const list=Object.values(need).map(n=>({...n,...stockShort(n.haveU,n.by)})).sort((a,b)=>(b.make>0)-(a.make>0)||a.name.localeCompare(b.name));
+  const cell=(n,m,kg)=>Object.keys(n.by).some(u=>u)||Object.keys(n.haveU).some(u=>u)?packLines(m,n.unit):esc(fQ(kg,n.unit));
   const P=pageOf(inR,_mkPg,8);_mkPg=P.cur;
   const seg=`<div class="seg" role="group" aria-label="배달 예정일 범위">${MK.map(([k,l])=>`<button class="${_mk===k?'on':''}" onclick="dashMake('${k}')">${l}</button>`).join('')}</div>`;
   box.innerHTML=`<section class="panel"><div class="ph"><h3>생산 계획</h3>${seg}</div>
-      ${list.length?`<table class="plain"><tr><th>제품</th><th class="r">출고 예정</th><th class="r">현재고</th><th class="r">생산 필요</th></tr>${list.map(n=>`<tr><td><b>${esc(n.name)}</b><div class="muted">${packs(n)}</div></td><td class="r">${esc(fQ(n.q,n.unit))}</td><td class="r">${esc(fQ(n.have,n.unit))}</td><td class="r">${n.make>0?`<b class="mk">${esc(fQ(n.make,n.unit))}</b>`:'<span class="text-green">재고 충분</span>'}</td></tr>`).join('')}</table>`:'<p class="empty">미배달 주문이 없습니다.</p>'}
+      ${list.length?`<table class="plain"><tr><th>제품</th><th class="r">출고 예정</th><th class="r">현재고</th><th class="r">생산 필요</th></tr>${list.map(n=>`<tr><td class="text-bold">${esc(n.name)}</td><td class="r">${cell(n,n.by,n.q)}</td><td class="r">${cell(n,n.haveU,n.have)}</td><td class="r">${n.make>0?`${Object.keys(n.short).some(u=>u)?`<div class="mkw">${packLines(n.short,n.unit)}</div>`:`<b class="mk">${esc(fQ(n.make,n.unit))}</b>`}`:'<span class="text-green">재고 충분</span>'}</td></tr>`).join('')}</table>`:'<p class="empty">미배달 주문이 없습니다.</p>'}
       ${out?`<div class="hint">이후 배달 예정 주문 ${fN(out)}건은 제외했습니다.</div>`:''}<div style="margin-top:8px"><a href="#" onclick="event.preventDefault();nav('catalog')">생산 입고 등록</a></div></section>
     <section class="panel"><div class="ph"><h3>미배달 주문 ${fN(inR.length)}건</h3><a href="#" onclick="event.preventDefault();nav('delivery')">배달 목록 보기</a></div>
       <div class="dlist">${inR.length?P.rows.map(o=>`<button class="drow" onclick="viewPO(${o.id})"><span class="dd ${o.due.late?'text-red':''}">${esc(o.due.text)}</span><span><b>${esc(o.cn||'(거래처 없음)')}</b> ${itemText(o.items)}${o.cnote?`<span class="note-tag dn">${esc(o.cnote)}</span>`:''}</span></button>`).join(''):'<p class="empty">미배달 주문이 없습니다.</p>'}</div>${inR.length>8?renderPager(inR.length,P.cur,'dashMkPg',8):''}</section>`;
@@ -683,28 +684,52 @@ window.delCust=async(id)=>{
 };
 
 // ============================================================
-// 제품 · 재고
+// 생산재고
 // 현재고(stock_moves의 합) − 미배달 주문 = 남는 것. 마이너스면 그만큼 더 만들어야 합니다.
 // 배달 완료 처리하면 재고에서 자동으로 빠집니다. (DB의 stock_sync_po)
 // ============================================================
 const fQ=(q,u)=>{const n=Math.round((Number(q)||0)*1000)/1000;return n.toLocaleString('en-CA',{maximumFractionDigits:3})+(u||'');};
 // 판매 단위. 주문할 때 고르고, 단위별 단가는 catalog.prices(JSON 글자)에 둡니다. 재고는 kg로 환산합니다. (DB의 unit_kg)
-const UNITS=['400g','800g','1kg','1.5kg','1.8kg','2kg','3kg','5kg','10kg','20kg','30lb'];
+const UNITS=['400g','800g','1kg','1.5kg','1.8kg','2kg','3kg','4kg','5kg','10kg','20kg','30lb'];
 const pricesOf=c=>{try{return JSON.parse(c&&c.prices||'{}')||{};}catch(e){return {};}};
 const unitPrice=(c,u)=>!c?'':u?(pricesOf(c)[u]??''):(c.price>0?c.price:'');
+// ===== STOCK MATH START =====
+// 단위의 무게(kg). 단위가 없으면 1. (DB의 unit_kg와 같은 규칙)
+function unitKg(u) { const m = /^([0-9]+(?:\.[0-9]+)?)\s*(kg|g|lb)$/i.exec(String(u || '').trim()); return m ? Number(m[1]) * { kg: 1, g: 0.001, lb: 0.45359237 }[m[2].toLowerCase()] : 1; }
+// 목록(UNITS)의 순서대로. 목록에 없는 것은 그 뒤, 무게가 없는 것은 맨 뒤
+const unitOrder = u => !u ? 1e9 : UNITS.includes(u) ? UNITS.indexOf(u) : 1000 + unitKg(u);
+const unitSort = (a, b) => unitOrder(a) - unitOrder(b);
+// 단위별 현재고(have)와 출고 예정(need)을 비교합니다. 같은 단위끼리 비교하고, 모자란 만큼은 단위 없이 등록된 재고(kg)로 채웁니다.
+// 돌려주는 값: short = 더 만들어야 할 단위별 개수, make = 그 무게(kg)
+function stockShort(have, need) {
+  const r3 = n => Math.round(n * 1000) / 1000, short = {}; let make = 0, bulk = Math.max((have[''] || 0) - (need[''] || 0), 0);
+  for (const u of Object.keys(need).sort(unitSort)) {
+    let s = r3((need[u] || 0) - (have[u] || 0)); if (!(s > 0)) continue;
+    if (u && bulk > 0) { const c = Math.min(bulk / unitKg(u), s); bulk -= c * unitKg(u); s = r3(s - c); if (s > 0) s = Math.ceil(s); }
+    if (s > 0) { short[u] = s; make += s * unitKg(u); }
+  }
+  return { short, make: r3(make) };
+}
+// ===== STOCK MATH END =====
+// 무게별 개수를 글자로. 예: '400g 5개, 1kg 3개' (무게가 없는 것은 수량 그대로)
+const packText=(m,unit)=>Object.keys(m||{}).filter(u=>m[u]).sort(unitSort).map(u=>u?u+' '+fQ(m[u])+'개':fQ(m[u],unit)).join(', ');
+// 무게별로 한 줄씩. 합계는 표시하지 않습니다. (무게가 다르면 서로 바꿔 쓸 수 없으므로)
+const packLines=(m,unit)=>{const k=Object.keys(m||{}).filter(u=>m[u]).sort(unitSort);return k.length?`<div class="wl">${k.map(u=>`<span>${esc(u||(unit?'무게 미지정':''))}</span><b>${esc(u?fQ(m[u])+'개':fQ(m[u],unit))}</b>`).join('')}</div>`:'-';};
+const byUnit=c=>(c.unit==='kg'&&!(c.price>0))||[...Object.keys(c.haveU),...Object.keys(c.needU)].some(u=>u);
 async function loadStock(search){
   const p=[];let w='1=1';if(search){w='LOWER(c.name) LIKE LOWER(?)';p.push('%'+search+'%');}
-  const r=await apiQuery(`SELECT c.*,
-      COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.catalog_id=c.id),0) AS on_hand,
-      (SELECT COUNT(*) FROM stock_moves m WHERE m.catalog_id=c.id) AS moves,
-      COALESCE((SELECT SUM(pi.stock_qty) FROM po_items pi JOIN purchase_orders po ON po.id=pi.po_id WHERE pi.catalog_id=c.id AND COALESCE(po.delivered,0)=0 AND ${ACT_PO_A}),0) AS reserved
-    FROM catalog c WHERE ${w} ORDER BY c.name`,p);
-  return (r.data||[]).map(c=>({...c,free:Math.round((c.on_hand-c.reserved)*1000)/1000}));
+  const [r,mv,rs]=await Promise.all([apiQuery(`SELECT c.* FROM catalog c WHERE ${w} ORDER BY c.name`,p),
+    apiQuery("SELECT catalog_id as id,COALESCE(unit,'') as u,SUM(unit_qty) as q,SUM(qty) as kg,COUNT(*) as n FROM stock_moves GROUP BY catalog_id,COALESCE(unit,'')"),
+    apiQuery("SELECT pi.catalog_id as id,COALESCE(pi.unit,'') as u,SUM(pi.qty) as q,SUM(pi.stock_qty) as kg FROM po_items pi JOIN purchase_orders po ON po.id=pi.po_id WHERE pi.catalog_id IS NOT NULL AND COALESCE(po.delivered,0)=0 AND "+ACT_PO_A+" GROUP BY pi.catalog_id,COALESCE(pi.unit,'')")]);
+  const r3=n=>Math.round(n*1000)/1000,by={};const at=id=>by[id]=by[id]||{haveU:{},needU:{},on_hand:0,reserved:0,moves:0};
+  for(const m of mv.data||[]){const x=at(m.id);x.haveU[m.u]=r3(Number(m.q));x.on_hand=r3(x.on_hand+Number(m.kg));x.moves+=Number(m.n);}
+  for(const m of rs.data||[]){const x=at(m.id);x.needU[m.u]=r3(Number(m.q));x.reserved=r3(x.reserved+Number(m.kg));}
+  return (r.data||[]).map(c=>{const x=at(c.id);return {...c,...x,...stockShort(x.haveU,x.needU),free:r3(x.on_hand-x.reserved)};});
 }
-async function loadCatalog(){destroyCharts();$('#hd').innerText='제품 · 재고';
+async function loadCatalog(){destroyCharts();$('#hd').innerText='생산재고';
   $('#hdAct').innerHTML=`<button class="btn" onclick="addCatalog()">제품 추가</button>`;
-  $('#ct').innerHTML=`<div class="info-box">생산한 수량은 [생산 입고]로 등록합니다. 현재고에서 미배달 주문 수량을 뺀 가용 재고와 부족 수량을 표시하며, 배달 완료 처리 시 재고가 자동으로 차감됩니다.</div>
-    <div class="filter-bar"><div class="seg" id="catSeg" role="group" aria-label="보기"><button data-k="list" class="${_catView==='list'?'on':''}" onclick="catView('list')">제품 목록</button><button data-k="price" class="${_catView==='price'?'on':''}" onclick="catView('price')">단위별 단가표</button></div>
+  $('#ct').innerHTML=`<div class="info-box">생산한 수량은 [생산 입고]에서 무게별로 등록합니다. 현재고와 미배달 주문을 무게별로 비교하여 부족 수량을 표시하며, 배달 완료 처리 시 재고가 자동으로 차감됩니다.</div>
+    <div class="filter-bar"><div class="seg" id="catSeg" role="group" aria-label="보기"><button data-k="list" class="${_catView==='list'?'on':''}" onclick="catView('list')">제품 목록</button><button data-k="price" class="${_catView==='price'?'on':''}" onclick="catView('price')">무게별 단가표</button></div>
       <div class="fg" style="flex:1"><input id="catSrch" aria-label="제품 검색" placeholder="제품 이름 검색" oninput="renderCatalog(1)"></div></div>
     <div id="catT"><div class="loading">불러오는 중...</div></div>`;renderCatalog();}
 let _catPg=1,_catView='list';
@@ -714,22 +739,23 @@ window.renderCatalog=async(pg)=>{const box=$('#catT');if(!box)return;if(pg)_catP
   const P=pageOf(cs,_catPg);_catPg=P.cur;
   if(_catView==='price'){box.innerHTML=priceGrid(P.rows)+renderPager(cs.length,P.cur,'renderCatalog');return;}
   const priceText=c=>{const v=Object.values(pricesOf(c)).map(Number),lo=Math.min(...v),hi=Math.max(...v);return v.length?(lo===hi?fC(lo):fC(lo)+' ~ '+fC(hi)):c.price>0?fC(c.price):'<span class="badge badge-orange">미등록</span>';};
-  const st=c=>c.free<0?`<span class="badge badge-red">${esc(fQ(-c.free,c.unit))} 부족</span>`:c.moves||c.reserved?`<span class="badge badge-green">${esc(fQ(c.free,c.unit))} 가용</span>`:'<span class="muted">이력 없음</span>';
-  box.innerHTML=`<table><tr><th>제품</th><th class="r">단가</th><th>HST</th><th class="r">현재고</th><th class="r">미배달 주문</th><th>가용 재고</th><th>메모</th><th></th></tr>
+  const st=c=>c.make>0?`<span class="badge badge-red">${esc(packText(c.short,c.unit))} 부족</span>`:c.moves||c.reserved?`<span class="badge badge-green">${byUnit(c)?'재고 충분':esc(fQ(c.free,c.unit))+' 가용'}</span>`:'<span class="muted">이력 없음</span>';
+  const qc=(c,n,kg,m)=>byUnit(c)?packLines(m,c.unit):n?esc(fQ(kg,c.unit)):'-';
+  box.innerHTML=`<table><tr><th>제품</th><th class="r">단가</th><th>HST</th><th class="r">현재고</th><th class="r">미배달 주문</th><th>상태</th><th>메모</th><th></th></tr>
     ${cs.length===0?'<tr><td colspan="8" class="empty">등록한 제품이 없습니다.</td></tr>':''}
     ${P.rows.map(c=>`<tr>
       <td class="text-bold">${esc(c.name)}</td>
       <td class="r">${priceText(c)}</td>
       <td><button class="act-btn" onclick="toggleTaxable(${c.id},${c.taxable?0:1})" title="누르면 변경되며, 이후 등록하는 주문부터 적용됩니다.">${c.taxable?'적용':'미적용'}</button></td>
-      <td class="r">${c.moves?esc(fQ(c.on_hand,c.unit)):'-'}</td>
-      <td class="r">${c.reserved?esc(fQ(c.reserved,c.unit)):'-'}</td>
+      <td class="r">${qc(c,c.moves,c.on_hand,c.haveU)}</td>
+      <td class="r">${qc(c,c.reserved,c.reserved,c.needU)}</td>
       <td>${st(c)}</td>
       <td>${esc(c.note||'')}</td>
       <td class="acts"><button class="act-btn pri" onclick="stockMake(${c.id})">생산 입고</button><button class="act-btn" onclick="stockLog(${c.id})">재고 기록</button><button class="act-btn" onclick="editCatalog(${c.id})">수정</button><button class="act-btn del" onclick="delCatalog(${c.id})">삭제</button></td>
     </tr>`).join('')}</table>${renderPager(cs.length,P.cur,'renderCatalog')}`;
 };
 // 단위별 단가표: 칸을 고치고 다음 칸으로 옮기면 바로 저장합니다. 비워 두면 '단가 미등록'이고, 주문할 때 직접 입력합니다.
-const priceGrid=cs=>`<div class="hint" style="margin-bottom:8px">칸에 단가를 입력하면 자동으로 저장됩니다. 비워 둔 단위는 주문을 등록할 때 단가를 직접 입력합니다. <span id="pgMsg" class="text-green"></span></div>
+const priceGrid=cs=>`<div class="hint" style="margin-bottom:8px">칸에 단가를 입력하면 자동으로 저장됩니다. 비워 둔 무게는 주문을 등록할 때 단가를 직접 입력합니다. <span id="pgMsg" class="text-green"></span></div>
   <div style="overflow-x:auto"><table class="pgrid"><tr><th>제품</th>${UNITS.map(u=>`<th class="r">${u}</th>`).join('')}</tr>
   ${cs.map(c=>{const p=pricesOf(c);return `<tr><td class="text-bold">${esc(c.name)}</td>${UNITS.map(u=>`<td><input type="number" min="0" step="0.01" value="${Number(p[u])>=0?Number(p[u]):''}" data-u="${u}" aria-label="${u} 단가" onchange="setUnitPrice(${c.id},this)"></td>`).join('')}</tr>`;}).join('')||`<tr><td colspan="${UNITS.length+1}" class="empty">등록한 제품이 없습니다.</td></tr>`}</table></div>`;
 let _pgQ=Promise.resolve(); // 같은 제품의 칸을 연달아 고쳐도 순서대로 저장합니다.
@@ -739,41 +765,59 @@ window.setUnitPrice=(id,el)=>{const u=el.dataset.u,v=el.value.trim();if(v!==''&&
     const r=await apiRun("UPDATE catalog SET prices=? WHERE id=?",[JSON.stringify(p),id]);const m=$('#pgMsg');if(m)m.textContent=r&&r.ok!==false?'저장했습니다.':'';}).catch(()=>{});};
 window.toggleTaxable=async(id,on)=>{const r=await apiRun("UPDATE catalog SET taxable=? WHERE id=?",[on?1:0,id]);if(r&&r.ok===false)alert(r.error);renderCatalog();};
 const taxChk=on=>`<div class="fg"><label class="chk"><input type="checkbox" id="catTax" ${on?'checked':''}> HST 적용 제품</label><div class="hint">HST 과세 대상 제품만 선택하세요. 변경 사항은 이후 등록하는 주문부터 적용되며, 기존 주문에는 영향을 주지 않습니다.</div></div>`;
-window.stockMake=async(id)=>{
-  const c=(await loadStock()).find(x=>x.id===id);if(!c)return;
-  openM(`<h3>${esc(c.name)}, 생산 입고 등록</h3>
-    <div class="kvrow"><span>현재고</span><b>${esc(fQ(c.on_hand,c.unit))}</b></div>
-    <div class="kvrow"><span>미배달 주문</span><b>${esc(fQ(c.reserved,c.unit))}</b></div>
-    <div class="fg" style="margin-top:14px"><label>생산 수량${c.unit?` (${esc(c.unit)})`:''} *</label><input type="number" id="stQ" min="0" step="any" value="${c.free<0?-c.free:''}" onkeydown="if(event.key==='Enter')saveStock(${id},'make')"></div>
-    <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button><button class="btn" onclick="saveStock(${id},'make')">입고 처리</button></div>`);
+// 재고 등록 창: 생산 입고(make), 재고 실사 조정(set), 기타 출고(use). 무게로 파는 제품은 무게 종류마다 칸이 있고 개수(1개, 2개)를 넣습니다.
+const STK={make:['생산 입고','입고 처리'],set:['재고 실사 조정','조정'],use:['기타 출고','출고 처리']};
+const stockUnits=c=>byUnit(c)?[...new Set([...UNITS,...Object.keys(c.haveU),...Object.keys(c.needU)])].filter(u=>u||c.haveU['']).sort(unitSort):[''];
+window.stockMake=async(id,kind='make')=>{
+  const c=(await loadStock()).find(x=>x.id===id);if(!c)return;const [title,btn]=STK[kind],multi=byUnit(c);
+  const val=u=>kind==='set'?(c.haveU[u]||0):kind==='make'?(c.short[u]||''):'';
+  const n=(m,u)=>u?fQ(m[u]||0)+'개':fQ(m[u]||0,c.unit);
+  openM(`<h3>${esc(c.name)}: ${title}</h3>
+    ${multi?`<div class="hint" style="margin-bottom:10px">${kind==='set'?'실제로 세어 본 개수를 무게별로 입력하세요.':'무게별로 개수를 입력하세요. 해당 없는 무게는 비워 둡니다.'}${kind==='make'&&c.make>0?' 부족한 개수가 미리 입력되어 있으니 실제 생산한 개수로 수정하세요.':''}</div>`:''}
+    <div class="wgrid ${multi?'':'one'}">${stockUnits(c).map((u,i)=>`<div class="wcard ${c.short[u]?'need':''}"><b>${esc(multi?u||'무게 미지정 (kg)':'수량'+(c.unit?` (${c.unit})`:''))}</b>
+      <div class="muted">현재고 ${esc(n(c.haveU,u))}<br>미배달 ${esc(n(c.needU,u))}</div>
+      <div class="stp"><button type="button" onclick="stStep(this,-1)" aria-label="${esc(u)} 줄이기">−</button><input type="number" class="stU" ${i?'':'id="stQ"'} data-u="${esc(u)}" data-have="${c.haveU[u]||0}" min="0" step="${u?1:'any'}" placeholder="0" value="${val(u)}" aria-label="${esc(u)} 개수" onkeydown="if(event.key==='Enter')saveStock(${id},'${kind}')"><button type="button" onclick="stStep(this,1)" aria-label="${esc(u)} 늘리기">+</button></div></div>`).join('')}</div>
+    ${kind==='use'?'<div class="fg" style="margin-top:12px"><label>이유</label><input id="stWhy" placeholder="예: 폐기, 자가 소비"></div>':''}
+    <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button><button class="btn" onclick="saveStock(${id},'${kind}')">${btn}</button></div>`,multi?'modal-lg':'');
 };
+window.stStep=(b,d)=>{const i=b.parentNode.querySelector('input');i.value=Math.max((parseFloat(i.value)||0)+d,0)||'';if(i.value===''&&d<0)i.value=0;};
 window.saveStock=async(id,kind)=>{
-  const q=parseFloat($(kind==='set'?'#stSet':kind==='use'?'#stUse':'#stQ')?.value);
-  if(!(kind==='set'?q>=0:q>0)){showInlineErr('수량을 입력하세요.');return;}
-  const r=await api.addStock(id,kind,q,kind==='use'?($('#stWhy')?.value||''):'');
+  const inps=[...$$('.stU')];
+  if(inps.some(i=>i.value!==''&&!(parseFloat(i.value)>=0))){showInlineErr('개수는 0 이상이어야 합니다.');return;}
+  const frac=inps.find(i=>i.dataset.u&&parseFloat(i.value)!==Number(i.dataset.have)&&(parseFloat(i.value)||0)%1!==0);
+  if(frac){showInlineErr(`${esc(frac.dataset.u)}: 개수는 1, 2처럼 정수로 입력하세요.`);return;}
+  const rows=inps.filter(i=>kind==='set'?i.value!==''&&parseFloat(i.value)!==Number(i.dataset.have):parseFloat(i.value)>0).map(i=>({unit:i.dataset.u,qty:parseFloat(i.value)}));
+  if(!rows.length){showInlineErr(kind==='set'?'변경된 수량이 없습니다.':'수량을 입력하세요.');return;}
+  const r=await api.addStock(id,kind,rows,kind==='use'?($('#stWhy')?.value||''):'');
   if(!r.ok){showInlineErr(esc(r.error||'저장하지 못했습니다'));return;}
   const c=(await loadStock()).find(x=>x.id===id)||{};
   closeM();renderCatalog();
-  if(r.moveId)showUndo((c.name||'')+': 현재고 '+fQ(r.onHand,c.unit),()=>api.deleteStockMove(r.moveId));
+  if(r.moveIds.length)showUndo((c.name||'')+': '+(kind==='set'?'재고 조정 ':kind==='use'?'기타 출고 ':'생산 입고 ')+packText(Object.fromEntries(rows.map(x=>[x.unit,x.qty])),c.unit)+(rows.some(x=>x.qty)?'':'0개'),()=>api.deleteStockMoves(r.moveIds));
 };
 const STOCK_KIND={make:'생산 입고',use:'기타 출고',set:'실사 조정',sale:'배달',return:'반품 입고'};
-window.stockLogPg=pg=>stockLog(_logId,pg);let _logId=0;
-window.stockLog=async(id,pg=1)=>{_logId=id;
-  const c=(await loadStock()).find(x=>x.id===id);if(!c)return;
-  const ms=(await apiQuery("SELECT m.*,cu.name AS cn FROM stock_moves m LEFT JOIN purchase_orders po ON po.id=m.po_id LEFT JOIN customers cu ON cu.id=po.customer_id WHERE m.catalog_id=? ORDER BY m.id DESC LIMIT 10 OFFSET ?",[id,(pg-1)*10])).data||[];
-  const mtot=(await apiQuery("SELECT COUNT(*) as c FROM stock_moves WHERE catalog_id=?",[id])).data?.[0]?.c||0;
+// 재고 기록: 위에는 무게별 현황, 아래에는 언제 무엇이 몇 개 들어오고 나갔는지. 무게를 골라서 볼 수 있습니다.
+let _logId=0,_logU='all';
+window.stockLogPg=pg=>stockLog(_logId,pg);
+window.stockLogUnit=u=>{_logU=u;stockLog(_logId,1);};
+window.stockLog=async(id,pg=1)=>{if(id!==_logId)_logU='all';_logId=id;
+  const c=(await loadStock()).find(x=>x.id===id);if(!c)return;const multi=byUnit(c),all=_logU==='all'?1:0,u0=all?'':_logU;
+  const ms=(await apiQuery("SELECT m.*,cu.name AS cn FROM stock_moves m LEFT JOIN purchase_orders po ON po.id=m.po_id LEFT JOIN customers cu ON cu.id=po.customer_id WHERE m.catalog_id=? AND (?=1 OR COALESCE(m.unit,'')=?) ORDER BY m.id DESC LIMIT 10 OFFSET ?",[id,all,u0,(pg-1)*10])).data||[];
+  const mtot=(await apiQuery("SELECT COUNT(*) as c FROM stock_moves WHERE catalog_id=? AND (?=1 OR COALESCE(unit,'')=?)",[id,all,u0])).data?.[0]?.c||0;
+  const used=stockUnits(c).filter(u=>c.haveU[u]||c.needU[u]),n=(m,u)=>m[u]?esc(u?fQ(m[u])+'개':fQ(m[u],c.unit)):'-',label=u=>esc(u||(multi?'무게 미지정':'수량'));
+  const opts=[...new Set([...stockUnits(c),''])].filter(u=>u||c.haveU['']!==undefined);
   openM(`<h3>${esc(c.name)} 재고 기록</h3>
-    <div class="kvrow"><span>현재고</span><b>${esc(fQ(c.on_hand,c.unit))}</b></div>
-    <div class="fg-row" style="margin-top:14px;align-items:flex-end"><div class="fg"><label>재고 실사 수량</label><input type="number" id="stSet" min="0" step="any" value="${c.on_hand}"></div><button class="btn gray" style="margin-bottom:12px" onclick="saveStock(${id},'set')">재고 실사 조정</button></div>
-    <div class="fg-row" style="align-items:flex-end"><div class="fg"><label>기타 출고 수량</label><input type="number" id="stUse" min="0" step="any"></div><div class="fg"><label>이유</label><input id="stWhy" placeholder="예: 폐기, 자가 소비"></div><button class="btn gray" style="margin-bottom:12px" onclick="saveStock(${id},'use')">출고 처리</button></div>
-    <table><tr><th>날짜</th><th>내용</th><th class="r">수량</th></tr>
-      ${ms.length?ms.map(m=>`<tr><td>${esc(fTime(m.created_at))}</td><td>${esc(STOCK_KIND[m.kind]||m.kind)}${m.po_id?` · 주문 #${m.po_id} ${esc(m.cn||'')}`:''}${m.note?` · ${esc(m.note)}`:''}</td><td class="r text-bold">${m.qty>0?'+':''}${esc(fQ(m.qty,c.unit))}</td></tr>`).join(''):'<tr><td colspan="3" class="empty">아직 기록이 없습니다.</td></tr>'}</table>${renderPager(mtot,pg,'stockLogPg',10)}
-    <div class="m-foot"><button class="btn gray" onclick="closeM()">닫기</button></div>`);
+    <table class="plain"><tr><th>${multi?'무게':''}</th><th class="r">현재고</th><th class="r">미배달 주문</th><th class="r">부족</th></tr>
+      ${used.map(u=>`<tr><td class="text-bold">${label(u)}</td><td class="r text-bold">${n(c.haveU,u)}</td><td class="r">${n(c.needU,u)}</td><td class="r">${c.short[u]?`<b class="text-red">${n(c.short,u)}</b>`:'-'}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">현재고와 미배달 주문이 없습니다.</td></tr>'}</table>
+    <div style="display:flex;gap:8px;margin:14px 0;align-items:center"><button class="btn" onclick="stockMake(${id})">생산 입고</button><button class="btn gray" onclick="stockMake(${id},'set')">재고 실사 조정</button><button class="btn gray" onclick="stockMake(${id},'use')">기타 출고</button>
+      ${multi?`<select id="logU" aria-label="무게별로 보기" style="margin-left:auto;width:auto" onchange="stockLogUnit(this.value)"><option value="all">전체 무게</option>${opts.map(u=>`<option value="${esc(u)}" ${!all&&u===_logU?'selected':''}>${label(u)}</option>`).join('')}</select>`:''}</div>
+    <table><tr><th>날짜</th><th>내용</th>${multi?'<th>무게</th>':''}<th class="r">수량</th></tr>
+      ${ms.length?ms.map(m=>`<tr><td>${esc(fTime(m.created_at))}</td><td>${esc(STOCK_KIND[m.kind]||m.kind)}${m.po_id?` · 주문 #${m.po_id} ${esc(m.cn||'')}`:''}${m.note?` · ${esc(m.note)}`:''}</td>${multi?`<td>${label(m.unit)}</td>`:''}<td class="r text-bold">${m.qty>0?'+':'−'}${esc(m.unit?fQ(Math.abs(m.unit_qty))+'개':fQ(Math.abs(m.qty),c.unit))}</td></tr>`).join(''):`<tr><td colspan="4" class="empty">아직 기록이 없습니다.</td></tr>`}</table>${renderPager(mtot,pg,'stockLogPg',10)}
+    <div class="m-foot"><button class="btn gray" onclick="closeM()">닫기</button></div>`,'modal-lg');
 };
 
 const catForm=c=>{const p=pricesOf(c);return `<div class="fg"><label>제품 이름 *</label><input id="catN" value="${esc(c?c.name:'')}"></div>
-  <div class="fg"><label>단위별 단가 ($)</label><div class="ugrid">${UNITS.map(u=>`<label>${u}<input type="number" class="catUP" data-u="${u}" min="0" step="0.01" value="${Number(p[u])>=0?Number(p[u]):''}"></label>`).join('')}</div><div class="hint">판매하는 단위만 입력하세요. 비워 둔 단위는 주문을 등록할 때 단가를 직접 입력합니다.</div></div>
-  <div class="fg"><label>기본 단가 ($, 단위 없이 판매하는 제품만)</label><input type="number" id="catP" value="${c&&c.price>0?c.price:''}" step="0.01" min="0" style="max-width:200px"></div>
+  <div class="fg"><label>무게별 단가 ($)</label><div class="ugrid">${UNITS.map(u=>`<label>${u}<input type="number" class="catUP" data-u="${u}" min="0" step="0.01" value="${Number(p[u])>=0?Number(p[u]):''}"></label>`).join('')}</div><div class="hint">판매하는 무게만 입력하세요. 비워 둔 무게는 주문을 등록할 때 단가를 직접 입력합니다.</div></div>
+  <div class="fg"><label>기본 단가 ($, 무게로 나누지 않는 제품만)</label><input type="number" id="catP" value="${c&&c.price>0?c.price:''}" step="0.01" min="0" style="max-width:200px"></div>
   ${taxChk(!!(c&&c.taxable))}<div class="fg"><label>메모</label><textarea id="catNote">${esc(c?c.note:'')}</textarea></div>`;};
 const catVals=old=>{const p={};$$('.catUP').forEach(i=>{if(i.value!==''&&Number(i.value)>=0)p[i.dataset.u]=r2(i.value);});const price=parseFloat($('#catP').value)||0;
   return [$('#catN').value.trim(),price,$('#catNote').value,price>0?(old||''):'kg',$('#catTax').checked?1:0,JSON.stringify(p)];};
@@ -1007,11 +1051,11 @@ window.rmPOItem=i=>{_poItems.splice(i,1);if(!_poItems.length)_poItems=[{catId:''
 function renderPOItems(){
   const opts=it=>_poProds.map(p=>`<option value="${p.id}" ${String(p.id)===String(it.catId)?'selected':''}>${esc(p.name)}</option>`).join('');
   const uopts=it=>{const c=_poProds.find(p=>String(p.id)===String(it.catId)),list=it.unit&&!UNITS.includes(it.unit)?[it.unit,...UNITS]:UNITS;
-    return `<option value="">${c&&!(c.price>0)?'단위 선택':'단위 없음'}</option>`+list.map(u=>`<option ${u===it.unit?'selected':''}>${esc(u)}</option>`).join('');};
+    return `<option value="">${c&&!(c.price>0)?'무게 선택':'무게 없음'}</option>`+list.map(u=>`<option ${u===it.unit?'selected':''}>${esc(u)}</option>`).join('');};
   let h='';_poItems.forEach((it,i)=>{
     h+=`<div class="sale-item">
       <div class="fg"><label>제품</label><select class="itCat" onchange="poItemSel(${i},this)">${!it.catId&&it.name?`<option value="">${esc(it.name)} (삭제된 제품)</option>`:'<option value="">선택하세요</option>'}${opts(it)}</select></div>
-      <div class="fg" style="max-width:112px"><label>단위</label><select class="itUnit" onchange="poItemUnit(${i},this.value)" ${it.catId||it.name?'':'disabled'}>${uopts(it)}</select></div>
+      <div class="fg" style="max-width:112px"><label>무게</label><select class="itUnit" onchange="poItemUnit(${i},this.value)" ${it.catId||it.name?'':'disabled'}>${uopts(it)}</select></div>
       <div class="fg" style="max-width:80px"><label>수량</label><input type="number" value="${it.qty}" min="0.001" step="any" title="소수 가능 (예: 0.5, 1.25)" oninput="poItemQty(${i},this.value)"></div>
       <div class="fg" style="max-width:120px"><label>단가 ($)</label><input type="number" value="${it.price}" placeholder="입력" step="0.01" min="0" oninput="poItemPrice(${i},this.value)"></div>
       <label class="chk ln-tax" title="이 품목의 HST 적용 여부입니다."><input type="checkbox" ${it.taxable===0?'':'checked'} onchange="_poItems[${i}].taxable=this.checked?1:0;calcPOTotal()"> HST</label>
@@ -1059,7 +1103,7 @@ async function submitPO(id){
   if(!_poItems.some(it=>it.catId||it.name)){showInlineErr('품목을 1개 이상 입력하세요.');return;}
   if(_poItems.some(it=>(it.catId||it.name)&&!(it.qty>0))){showInlineErr('수량이 입력되지 않은 품목이 있습니다. 수량을 입력하거나 품목을 삭제하세요.');return;}
   const np=_poItems.find(it=>(it.catId||it.name)&&it.price==='');
-  if(np){showInlineErr(np.catId&&!np.unit?`${esc(np.name)}: 단위를 선택하세요.`:`${esc(np.name)}: 단가를 입력하세요.`);return;}
+  if(np){showInlineErr(np.catId&&!np.unit?`${esc(np.name)}: 무게를 선택하세요.`:`${esc(np.name)}: 단가를 입력하세요.`);return;}
   const btn=$('#savePOBtn');if(btn)btn.disabled=true;
   try{
     const r=await api.savePO(collectPO(id));
@@ -2074,15 +2118,7 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
         <button class="btn gray" onclick="showSetup(true)">연결 설정 바꾸기</button>
         <button class="btn gray" onclick="exportConn()" title="직원 컴퓨터에서 연결 설정을 한 번에 불러올 수 있는 파일을 만듭니다">직원 컴퓨터용 연결 파일 만들기</button>
       </div><div id="connMsg"></div>
-    </div>
-    <div class="card" style="max-width:700px;margin-bottom:20px"><h3>DB 서버 인증서 확인</h3>
-      ${st.tls&&st.tls.verified?`<div class="info-box success" style="font-size:.85em">켜짐: DB에 접속할 때마다 인증서로 서버의 신원을 확인합니다.${st.tls.validTo?`<br>인증서: ${esc(st.tls.subject||'')} · 유효 기간 ${esc(String(st.tls.validTo).slice(0,10))}까지`:''}${st.tls.error?`<br>${esc(st.tls.error)}`:''}</div>`
-        :`<div class="info-box warn" style="font-size:.85em">꺼짐: 접속은 암호화되지만, 서버의 신원은 확인하지 않습니다. 공용 Wi-Fi 등에서 통신 가로채기를 방지하려면 인증서를 등록하세요.<br>
-          Supabase 대시보드 → <strong>Project Settings → Database → SSL Configuration → Download certificate</strong>로 받은 파일(<code>prod-ca-....crt</code>)을 선택하면 됩니다.</div>`}
-      <div class="btn-group" style="gap:10px;margin-top:8px">
-        <button class="btn" onclick="chooseCaCert()" ${online?'':'disabled'}>${st.tls&&st.tls.verified?'인증서 바꾸기':'인증서 파일 등록'}</button>
-        ${st.tls&&st.tls.verified?'<button class="btn gray" onclick="clearCaCert()">인증서 확인 끄기</button>':''}
-      </div><div id="caMsg"></div>
+      ${st.signupOpen?'<div class="info-box err" style="margin-top:10px;font-size:.85em"><strong>보안 경고: 누구나 가입할 수 있는 상태입니다.</strong><br>Supabase 대시보드 → Authentication → Sign In / Providers에서 [Allow new users to sign up]을 끄세요. 켜져 있으면 모르는 사람이 계정을 만들어 모든 기록을 볼 수 있습니다.</div>':''}
     </div>
     <div class="card" style="max-width:700px;margin-bottom:20px"><h3>Supabase 사용량 <span style="font-weight:normal;font-size:.75em;color:var(--text-muted)">(무료 플랜 한도 기준)</span></h3>
       <div id="usageBox">${online?'<div style="color:var(--text-muted)">불러오는 중...</div>':'<div style="color:var(--text-muted)">온라인일 때 확인할 수 있습니다.</div>'}</div>
@@ -2141,7 +2177,7 @@ function auditLabel(t,d){
   if(t==='payment_log')return j('주문 #'+d.po_id+' 입금 '+fC(d.amount||0),d.date);
   if(t==='customers')return j(d.name,d.phone);
   if(t==='catalog')return j(d.name,fC(d.price||0));
-  if(t==='stock_moves')return j('제품 #'+d.catalog_id,(d.qty>0?'+':'')+d.qty,STOCK_KIND[d.kind]||d.kind);
+  if(t==='stock_moves')return j('제품 #'+d.catalog_id,(d.qty>0?'+':'-')+(d.unit?d.unit+' '+Math.abs(d.unit_qty)+'개':Math.abs(d.qty)),STOCK_KIND[d.kind]||d.kind);
   if(t==='company_info')return d.name||'회사 정보';
   return '#'+d.id;
 }
@@ -2223,16 +2259,6 @@ window.loadUsage=async()=>{
     `<div style="font-size:.78em;color:var(--text-muted)">${esc(fTime(u.at))} 기준, 앱이 DB에서 직접 계산한 값입니다. Supabase 대시보드의 Usage 화면은 몇 시간 단위로 갱신되어 조금 다를 수 있습니다.</div>`+
     (u.storageBytes/u.storageLimit>=0.8||u.dbBytes/u.dbLimit>=0.8?'<div class="info-box warn" style="font-size:.85em;margin-top:8px">무료 한도의 80%를 넘었습니다. 유료 플랜(월 $25)으로 바꾸거나 오래된 사진 정리를 준비하세요. (영수증은 6년 보관 의무가 있으니 지우기 전에 로컬 백업을 확인하세요)</div>':'');
 };
-window.chooseCaCert=async()=>{
-  const m=$('#caMsg');if(m)m.innerHTML='<div class="info-box" style="margin-top:8px">인증서로 접속을 확인하는 중...</div>';
-  const r=await api.cloudCaChoose();
-  if(r.ok){alert('인증서를 등록했습니다. 이제부터 DB에 접속할 때마다 서버 인증서를 확인합니다.\n직원 컴퓨터는 연결 파일을 다시 만들어 불러오거나, 같은 인증서 파일을 등록하세요.');loadBackup();}
-  else if(m)m.innerHTML=r.error?`<div class="info-box err" style="margin-top:8px">${esc(r.error)}</div>`:'';
-};
-window.clearCaCert=async()=>{
-  if(!confirm('인증서 확인을 해제하시겠습니까? 접속은 계속 암호화되지만 서버의 신원은 확인하지 않습니다.'))return;
-  const r=await api.cloudCaClear();if(r.ok)loadBackup();else alert(r.error);
-};
 window.doBackup=async()=>{
   const m=$('#bkMsg');if(m)m.innerHTML='<div class="info-box" style="margin-top:8px">백업하는 중... (처음에는 영수증 사진을 내려받느라 시간이 걸릴 수 있습니다)</div>';
   const r=await api.backupNow();
@@ -2242,9 +2268,8 @@ window.doBackup=async()=>{
 };
 window.chooseBackupDir=async()=>{const r=await api.backupChooseDir();if(r.ok)loadBackup();else if(r.error)alert(r.error);};
 window.exportConn=async()=>{
-  if(!confirm('연결 파일에는 앱 DB 비밀번호가 들어 있습니다.\n직원 컴퓨터에서 불러온 뒤에는 파일을 삭제해 주세요. 계속하시겠습니까?'))return;
   const r=await api.cloudExportConfig();
-  if(r.ok)$('#connMsg').innerHTML=`<div class="info-box success" style="margin-top:8px">저장했습니다: ${esc(r.path)}<br>직원 컴퓨터의 첫 화면에서 [연결 파일 불러오기]로 선택하세요. 직원은 자기 이메일과 비밀번호로 로그인합니다.</div>`;
+  if(r.ok)$('#connMsg').innerHTML=`<div class="info-box success" style="margin-top:8px">저장했습니다: ${esc(r.path)}<br>직원 컴퓨터의 첫 화면에서 [연결 파일 불러오기]로 선택하세요. 이 파일에는 비밀번호가 들어 있지 않으며, 직원은 본인의 이메일과 비밀번호로 로그인합니다.</div>`;
   else if(r.error)$('#connMsg').innerHTML=`<div class="info-box err" style="margin-top:8px">${esc(r.error)}</div>`;
 };
 window.doImportOld=async()=>{
@@ -2291,18 +2316,17 @@ const gateMsg=(html)=>{const m=$('#gateMsg');if(m)m.innerHTML=html;};
 window.showSetup=(fromSettings)=>{
   gate(`<h3>Supabase 연결 설정</h3>
     <div class="info-box" style="font-size:.85em">관리자가 최초 1회 입력합니다. 직원 컴퓨터에서는 [연결 파일 불러오기]를 이용하세요. 자세한 내용은 설치 가이드를 참고하세요.</div>
-    <div class="fg"><label>Session pooler 주소 <span style="font-weight:normal;color:var(--text-muted)">(Connect → Session pooler)</span></label><input id="suUri" placeholder="postgresql://postgres.xxxx:[YOUR-PASSWORD]@aws-...pooler.supabase.com:5432/postgres"></div>
-    <div class="fg"><label>앱 DB 비밀번호 <span style="font-weight:normal;color:var(--text-muted)">(setup.sql에서 정한 app_desktop 비밀번호)</span></label><input id="suPw" type="password" autocomplete="off"></div>
+    <div class="fg"><label>Project URL <span style="font-weight:normal;color:var(--text-muted)">(Project Settings → Data API)</span></label><input id="suUrl" placeholder="https://xxxx.supabase.co"></div>
     <div class="fg"><label>Publishable key <span style="font-weight:normal;color:var(--text-muted)">(Project Settings → API Keys)</span></label><input id="suKey" placeholder="sb_publishable_..."></div>
     <div style="display:flex;gap:8px;justify-content:space-between;margin-top:12px">
       <button class="btn gray" onclick="importConn()">연결 파일 불러오기</button>
       <span>${fromSettings?'<button class="btn gray" onclick="closeGate()">취소</button> ':''}<button class="btn" onclick="setupTest()">연결 테스트</button> <button class="btn" onclick="setupSave()">저장</button></span>
     </div><div id="gateMsg"></div>`);
 };
-const suConf=()=>({poolerUri:$('#suUri').value.trim(),appPassword:$('#suPw').value,publishableKey:$('#suKey').value.trim()});
+const suConf=()=>({url:$('#suUrl').value.trim(),publishableKey:$('#suKey').value.trim()});
 window.setupTest=async()=>{gateMsg('<div class="info-box" style="margin-top:10px">확인하는 중...</div>');const r=await api.cloudTest(suConf());gateMsg(r.ok?'<div class="info-box success" style="margin-top:10px">연결되었습니다. 저장을 누르세요.</div>':`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
 window.setupSave=async()=>{gateMsg('<div class="info-box" style="margin-top:10px">확인하는 중...</div>');const r=await api.cloudSaveConfig(suConf());if(r.ok)showLogin();else gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
-window.importConn=async()=>{const r=await api.cloudImportConfig();if(r.ok){alert('연결 설정을 불러왔습니다.\n보안을 위해 연결 파일은 삭제해 주세요.');showLogin();}else if(r.error)gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
+window.importConn=async()=>{const r=await api.cloudImportConfig();if(r.ok){alert('연결 설정을 불러왔습니다. 이메일과 비밀번호로 로그인하세요.');showLogin();}else if(r.error)gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
 
 window.showLogin=(msg)=>{
   gate(`<h3>로그인</h3>
@@ -2320,7 +2344,7 @@ window.doLogin=async()=>{
   const r=await api.login($('#liEmail').value,$('#liPw').value);
   if(r.ok){closeGate();enterApp(r);return;}
   if(r.networkError){showNoNetwork(r.offlineAvailable);return;}
-  gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}${r.certError?'<br><button class="btn gray" style="margin-top:6px" onclick="gateCaOff()">인증서 확인 끄고 다시 시도</button>':''}</div>`);
+  gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);
 };
 function showNoNetwork(offlineAvailable){
   gate(`<h3>인터넷에 연결할 수 없습니다</h3>
@@ -2345,8 +2369,8 @@ function enterApp(st){
 }
 // 앱만 새 버전으로 바꾸고 Supabase에서 setup.sql을 다시 실행하지 않았으면 알려 줍니다.
 async function checkDbVersion(){
-  const r=await window.api.query("SELECT m.id,c.note,c.base_name,p.delivered_at,p.ref_po_id,(SELECT MAX(prices) FROM catalog) AS pr FROM stock_moves m LEFT JOIN customers c ON c.id=0 LEFT JOIN purchase_orders p ON p.id=0 LIMIT 1");
-  if(r.ok===false&&/stock_moves|note|base_name|delivered_at|ref_po_id|prices|does not exist/.test(r.error||''))updBar('이 버전을 쓰려면 Supabase의 SQL Editor에서 새 setup.sql을 한 번 실행해야 합니다. 그 전에는 재고, 거래처, 주문 화면이 제대로 동작하지 않습니다. '+updBtn('닫기','updClose()'),'#B93A08');
+  const r=await window.api.query("SELECT m.id,c.note,c.base_name,p.delivered_at,p.ref_po_id,(SELECT MAX(prices) FROM catalog) AS pr,m.unit_qty FROM stock_moves m LEFT JOIN customers c ON c.id=0 LEFT JOIN purchase_orders p ON p.id=0 LIMIT 1");
+  if(r.ok===false&&/stock_moves|note|base_name|delivered_at|ref_po_id|prices|unit_qty|does not exist/.test(r.error||''))updBar('이 버전을 쓰려면 Supabase의 SQL Editor에서 새 setup.sql을 한 번 실행해야 합니다. 그 전에는 재고, 거래처, 주문 화면이 제대로 동작하지 않습니다. '+updBtn('닫기','updClose()'),'#B93A08');
 }
 window.startApp=async()=>{
   const st=await api.appState();
@@ -2354,12 +2378,6 @@ window.startApp=async()=>{
   if(st.mode==='online'||st.mode==='offline'){closeGate();return enterApp(st);}
   if(st.networkError)return showNoNetwork(st.offlineAvailable);
   showLogin(st.error?`자동 로그인에 실패했습니다: ${st.error}`:'');
-  if(st.certError)gateMsg('<div class="info-box warn" style="margin-top:10px"><button class="btn gray" onclick="gateCaOff()">인증서 확인 끄고 다시 시도</button></div>');
-};
-window.gateCaOff=async()=>{
-  if(!confirm('DB 서버 인증서 확인을 해제하시겠습니까? (접속은 계속 암호화됩니다)\n나중에 백업 · 연결 화면에서 새 인증서를 등록하세요.'))return;
-  await api.cloudCaClear();const s=await api.reconnect();
-  if(s.mode==='online'){closeGate();enterApp(s);}else showLogin(s.error||'');
 };
 
 

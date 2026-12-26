@@ -78,7 +78,7 @@ function makeSuggester(rows) {
 export { normName, merchantOf, sameShop, makeSuggester };
 
 // 판매 단위 (src/app.js의 UNITS와 같아야 합니다. 테스트가 확인)
-export const UNITS = ['400g','800g','1kg','1.5kg','1.8kg','2kg','3kg','5kg','10kg','20kg','30lb'];
+export const UNITS = ['400g','800g','1kg','1.5kg','1.8kg','2kg','3kg','4kg','5kg','10kg','20kg','30lb'];
 // 제품의 단위별 단가. 등록하지 않은 단위는 '' (주문할 때 직접 입력), 단위가 없으면 기본 단가
 export const unitPrice = (c, unit) => !c ? '' : unit ? ((c.prices || {})[unit] ?? '') : (Number(c.price) || '');
 
@@ -124,18 +124,44 @@ export function dueLabel(date, today) {
   return { key: date, text: n === 0 ? `오늘, ${day}` : n === 1 ? `내일, ${day}` : day };
 }
 
-// 제품별 재고: 현재고(moves의 합), 출고 예정(아직 배달하지 않은 주문), 생산 필요
-// 만들 것이 있는 제품을 먼저, 그다음은 이름 순서로 돌려줍니다. (컴퓨터 앱의 '생산 계획'과 같은 계산)
+// ===== STOCK MATH START =====
+// 단위의 무게(kg). 단위가 없으면 1. (DB의 unit_kg와 같은 규칙)
+function unitKg(u) { const m = /^([0-9]+(?:\.[0-9]+)?)\s*(kg|g|lb)$/i.exec(String(u || '').trim()); return m ? Number(m[1]) * { kg: 1, g: 0.001, lb: 0.45359237 }[m[2].toLowerCase()] : 1; }
+// 목록(UNITS)의 순서대로. 목록에 없는 것은 그 뒤, 무게가 없는 것은 맨 뒤
+const unitOrder = u => !u ? 1e9 : UNITS.includes(u) ? UNITS.indexOf(u) : 1000 + unitKg(u);
+const unitSort = (a, b) => unitOrder(a) - unitOrder(b);
+// 단위별 현재고(have)와 출고 예정(need)을 비교합니다. 같은 단위끼리 비교하고, 모자란 만큼은 단위 없이 등록된 재고(kg)로 채웁니다.
+// 돌려주는 값: short = 더 만들어야 할 단위별 개수, make = 그 무게(kg)
+function stockShort(have, need) {
+  const r3 = n => Math.round(n * 1000) / 1000, short = {}; let make = 0, bulk = Math.max((have[''] || 0) - (need[''] || 0), 0);
+  for (const u of Object.keys(need).sort(unitSort)) {
+    let s = r3((need[u] || 0) - (have[u] || 0)); if (!(s > 0)) continue;
+    if (u && bulk > 0) { const c = Math.min(bulk / unitKg(u), s); bulk -= c * unitKg(u); s = r3(s - c); if (s > 0) s = Math.ceil(s); }
+    if (s > 0) { short[u] = s; make += s * unitKg(u); }
+  }
+  return { short, make: r3(make) };
+}
+// ===== STOCK MATH END =====
+export { unitKg, unitSort, stockShort };
+// 무게별 개수를 글자로. 예: '400g 5개, 1kg 3개' (무게가 없는 것은 수량 그대로)
+export const packText = (m, unit) => Object.keys(m || {}).filter(u => m[u]).sort(unitSort).map(u => u ? `${u} ${qtyText(m[u])}개` : qtyText(m[u], unit)).join(', ');
+
+// 제품별 재고: 현재고, 출고 예정(미배달 주문), 생산 필요. 만들 것이 있는 제품을 먼저, 그다음은 이름 순서로 돌려줍니다.
 export function stockRows(catalog, moves, orders) {
   const r3 = n => Math.round(n * 1000) / 1000, have = {}, need = {};
-  for (const m of moves || []) have[m.catalog_id] = (have[m.catalog_id] || 0) + Number(m.qty);
+  const add = (m, id, u, n) => { const x = m[id] = m[id] || {}; x[u || ''] = r3((x[u || ''] || 0) + Number(n)); };
+  for (const m of moves || []) add(have, m.catalog_id, m.unit, m.unit_qty ?? m.qty);
   for (const o of orders || []) {
     if (o.payment_status === 'Cancelled' || ['canceled', 'cancelled', 'rejected', 'missed'].includes(o.order_status || '')) continue;
-    for (const i of o.po_items || []) if (i.catalog_id != null) need[i.catalog_id] = (need[i.catalog_id] || 0) + Number(i.stock_qty ?? i.qty);
+    for (const i of o.po_items || []) if (i.catalog_id != null) add(need, i.catalog_id, i.unit, i.qty);
   }
-  return (catalog || []).map(c => { const h = r3(have[c.id] || 0), n = r3(need[c.id] || 0); return { id: c.id, name: c.name, unit: c.unit || '', have: h, need: n, make: Math.max(r3(n - h), 0) }; })
+  const kg = m => r3(Object.keys(m).reduce((s, u) => s + m[u] * unitKg(u), 0));
+  return (catalog || []).map(c => { const h = have[c.id] || {}, n = need[c.id] || {}, x = stockShort(h, n);
+    return { id: c.id, name: c.name, unit: c.unit || '', haveU: h, needU: n, short: x.short, have: kg(h), need: kg(n), make: x.make, byUnit: byUnit(c, h, n) }; })
     .sort((a, b) => (b.make > 0) - (a.make > 0) || a.name.localeCompare(b.name));
 }
+// 판매 단위별로 재고를 넣는 제품인지: 기본 단가 없이 단위로 파는 제품이거나, 단위로 된 재고나 주문이 있는 제품
+export const byUnit = (c, have, need) => (c.unit === 'kg' && !(Number(c.price) > 0)) || [...Object.keys(have || {}), ...Object.keys(need || {})].some(u => u);
 
 // save_receipt_draft(DB 함수)에 넘길 값. 컴퓨터 앱(electron/main.js의 ai-draft-save)과 같은 형식입니다.
 // 품목 라인은 '무엇을 샀는지' 기록용이고, 세금은 영수증의 HST 총액만 씁니다. (라인별 HST는 나누지 않음)

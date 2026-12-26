@@ -7,16 +7,28 @@ const path = require('path');
 // 외래 키 순서대로 (부모 테이블 먼저)
 const TABLES = ['company_info', 'settings', 'id_counters', 'material_db', 'materials', 'customers', 'catalog',
   'purchase_orders', 'po_items', 'payment_log', 'expenses', 'expense_items', 'expense_drafts', 'stock_moves', 'audit_log'];
-// id가 자동 번호(identity)인 테이블
-const IDENTITY_TABLES = ['material_db', 'materials', 'customers', 'catalog', 'purchase_orders', 'po_items',
-  'payment_log', 'expenses', 'expense_items', 'expense_drafts', 'stock_moves'];
 // 주요 데이터 테이블 (이 테이블들이 모두 비어 있어야 가져오기를 허용합니다)
 const DATA_TABLES = ['customers', 'catalog', 'materials', 'purchase_orders', 'expenses'];
 
 const sqliteType = t => /int/.test(t) ? 'INTEGER' : /double|real|numeric|float/.test(t) ? 'REAL' : 'TEXT';
 
-async function tableColumns(db, table) {
-  return db.query("SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema='public' AND table_name=? ORDER BY ordinal_position", [table]);
+// 테이블마다 열 목록: { 테이블: [{ name, type }] }
+async function allColumns(db) {
+  const m = {};
+  for (const c of await db.query('SELECT tbl,name,type FROM app_columns()')) (m[c.tbl] = m[c.tbl] || []).push({ name: c.name, type: c.type });
+  return m;
+}
+// 한 테이블의 모든 줄. id가 있는 테이블은 나눠서 읽습니다. (기록이 많아져도 한 번에 너무 큰 응답을 받지 않도록)
+const PAGE_ROWS = 1000;
+async function allRows(db, table, hasId, size = PAGE_ROWS) {
+  if (!hasId) return db.query(`SELECT * FROM ${table}`);
+  const all = [];
+  for (let last = 0; ;) {
+    const rows = await db.query(`SELECT * FROM ${table} WHERE id>? ORDER BY id LIMIT ${size}`, [last]);
+    all.push(...rows);
+    if (rows.length < size) return all;
+    last = rows[rows.length - 1].id;
+  }
 }
 
 // 클라우드 DB 전체를 SQLite 파일로 저장합니다. 임시 파일에 먼저 쓰고 마지막에 바꿔치기해서, 도중에 실패해도 이전 백업은 남습니다.
@@ -29,12 +41,13 @@ async function backupToSqlite(db, file) {
   const counts = {};
   try {
     out.pragma('journal_mode = DELETE');
+    const columns = await allColumns(db);
     for (const t of TABLES) {
-      const cols = await tableColumns(db, t);
+      const cols = columns[t] || [];
       if (!cols.length) continue;
       const defs = cols.map(c => `"${c.name}" ${c.name === 'id' && sqliteType(c.type) === 'INTEGER' ? 'INTEGER PRIMARY KEY' : sqliteType(c.type)}`);
       out.exec(`CREATE TABLE "${t}" (${defs.join(', ')})`);
-      const rows = await db.query(`SELECT * FROM ${t}`);
+      const rows = await allRows(db, t, cols.some(c => c.name === 'id'));
       const ins = out.prepare(`INSERT INTO "${t}" (${cols.map(c => `"${c.name}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
       out.transaction(() => {
         for (const r of rows) ins.run(...cols.map(c => {
@@ -120,31 +133,21 @@ async function importFromSqlite(db, oldFile, opts = {}) {
     }
 
     // 2) 표 단위로 복사합니다. (한 트랜잭션: 중간에 실패하면 아무것도 들어가지 않습니다)
-    await db.tx(async (t) => {
-      for (const table of TABLES) {
-        if (!oldTables.has(table)) continue;
-        if (table === 'expense_drafts' || table === 'audit_log') continue; // 확인 대기 영수증과 변경 기록은 옮기지 않습니다.
-        const newCols = new Set((await tableColumns(t, table)).map(c => c.name));
-        const oldCols = old.prepare(`PRAGMA table_info("${table}")`).all().map(c => c.name);
-        const cols = oldCols.filter(c => newCols.has(c) && c !== 'created_at');
-        if (!cols.length) continue;
-        if (['company_info', 'settings', 'id_counters'].includes(table)) await t.run(`DELETE FROM ${table}`);
-        const rows = old.prepare(`SELECT ${cols.map(c => `"${c}"`).join(',')} FROM "${table}"`).all();
-        const sql = `INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`;
-        for (const r of rows) {
-          if (table === 'expenses' && r.receipt_path) {
-            r.receipt_path = String(r.receipt_path).split('|').filter(Boolean).map(p => pathMap.has(p) ? pathMap.get(p) : '').filter(Boolean).join('|');
-          }
-          await t.run(sql, cols.map(c => r[c]));
-        }
-        result.tables[table] = rows.length;
+    const data = {}, columns = await allColumns(db);
+    for (const table of TABLES) {
+      if (!oldTables.has(table)) continue;
+      if (table === 'expense_drafts' || table === 'audit_log') continue; // 확인 대기 영수증과 변경 기록은 옮기지 않습니다.
+      const newCols = new Set((columns[table] || []).map(c => c.name));
+      const cols = old.prepare(`PRAGMA table_info("${table}")`).all().map(c => c.name).filter(c => newCols.has(c) && c !== 'created_at');
+      if (!cols.length) continue;
+      const rows = old.prepare(`SELECT ${cols.map(c => `"${c}"`).join(',')} FROM "${table}"`).all();
+      if (table === 'expenses') for (const r of rows) if (r.receipt_path) {
+        r.receipt_path = String(r.receipt_path).split('|').filter(Boolean).map(p => pathMap.has(p) ? pathMap.get(p) : '').filter(Boolean).join('|');
       }
-      await t.query('SELECT backfill_customer_names() AS r'); // 예전 DB에 같은 이름이 있으면 A, B, C를 붙입니다.
-      // 자동 번호를 가져온 데이터의 가장 큰 id 다음으로 맞춥니다.
-      for (const table of IDENTITY_TABLES) {
-        await t.query(`SELECT setval(pg_get_serial_sequence('${table}','id'), COALESCE((SELECT MAX(id) FROM ${table}),0)+1, false)`);
-      }
-    });
+      data[table] = rows;
+    }
+    const r = (await db.tx(t => t.one('SELECT import_data(CAST(? AS JSONB)) AS r', [JSON.stringify(data)]))).r;
+    result.tables = typeof r === 'string' ? JSON.parse(r) : r;
   } finally { old.close(); }
   return result;
 }

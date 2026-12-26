@@ -23,6 +23,10 @@ function loadCfg() {
   }
   try { const c = JSON.parse(localStorage.getItem(CFG_KEY) || 'null'); return c && checkConfig(c.url, c.key); } catch (_) { return null; }
 }
+// 앱에 미리 넣어 둔 연결 정보(connection.json). 있으면 QR 코드 없이 바로 로그인합니다.
+async function bundledCfg() {
+  try { const r = await fetch('./connection.json'); if (!r.ok) return null; const o = await r.json(); return checkConfig(o.supabaseUrl, o.publishableKey); } catch (_) { return null; }
+}
 
 function showSetup(msg) {
   hideTabs();
@@ -389,7 +393,7 @@ app.addEventListener('click', async e => {
 
 // ---------- 시작 ----------
 async function start() {
-  const cfg = loadCfg();
+  const cfg = loadCfg() || await bundledCfg();
   if (!cfg) return showSetup();
   // 같은 연결 정보로 다시 시작하면 만들어 둔 연결을 다시 씁니다. (연결을 두 번 만들지 않도록)
   if (!sb || sbKey !== cfg.url + '|' + cfg.key) {

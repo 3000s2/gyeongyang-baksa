@@ -2,13 +2,11 @@
 const { app, safeStorage, net } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { openPg, openSqliteReadonly, isCertError } = require('./db');
-const crypto = require('crypto');
+const { openApi, openSqliteReadonly } = require('./db');
 
 const userDataDir = app.getPath('userData');
 const CONFIG_FILE = path.join(userDataDir, 'cloud-config.json');
 const BUCKET = 'receipts';
-const DEFAULT_APP_PASSWORD = 'CHANGE-ME-앱비밀번호';
 
 // ---------- 설정 파일 (비밀번호와 로그인 정보는 Windows 계정으로 암호화해서 저장) ----------
 function enc(s) {
@@ -28,51 +26,49 @@ function defaultBackupDir() { return path.join(app.getPath('documents'), '경영
 function backupDir() { return readCfg().backupDir || defaultBackupDir(); }
 function backupFile() { return path.join(backupDir(), 'gyeongyang-backup.sqlite'); }
 
-// Session pooler 주소 + 앱 비밀번호 → app_desktop 계정 접속 주소
-// 예: postgresql://postgres.abcd:[YOUR-PASSWORD]@aws-1-ca-central-1.pooler.supabase.com:5432/postgres
-function parsePoolerUri(uri) {
-  let u;
-  try { u = new URL(String(uri || '').trim().replace(/^postgres(ql)?:/, 'http:')); } catch (_) { throw new Error('Session pooler 주소 형식이 올바르지 않습니다.'); }
-  const user = decodeURIComponent(u.username || '');
-  const m = user.match(/^[a-z_]+\.([a-z0-9]+)$/i);
-  if (!m) throw new Error('Session pooler 주소에서 프로젝트 ID를 찾지 못했습니다. (사용자 이름이 postgres.프로젝트ID 형태여야 합니다)');
-  if (!/pooler\.supabase\.com$/i.test(u.hostname)) throw new Error('Session pooler 주소가 아닙니다. Connect → Session pooler의 주소를 복사하세요.');
-  return { ref: m[1], host: u.hostname, port: u.port || '5432' };
+// 연결에 필요한 값은 Project URL과 Publishable key 두 가지입니다. 둘 다 비밀번호가 아니며, 로그인하지 않으면 아무것도 볼 수 없습니다.
+// 주소는 전체 주소, 도메인, 프로젝트 ID 가운데 무엇을 넣어도 됩니다.
+function buildConfig({ url, publishableKey }) {
+  const t = String(url || '').trim();
+  const m = t.match(/^(?:https:\/\/)?([a-z0-9]{8,40})(?:\.supabase\.co(?:\/.*)?)?$/i);
+  if (!m) throw new Error('Project URL 형식이 올바르지 않습니다. (예: https://abcdefghij.supabase.co)');
+  const key = String(publishableKey || '').trim();
+  if (/^sb_secret_/.test(key) || jwtRole(key) === 'service' + '_role') throw new Error('secret 키는 앱에 넣으면 안 됩니다. Publishable key(sb_publishable_...)를 입력하세요.');
+  if (!/^(sb_publishable_|eyJ)/.test(key)) throw new Error('Publishable key(sb_publishable_...)를 입력하세요.');
+  const ref = m[1].toLowerCase();
+  return { supabaseUrl: `https://${ref}.supabase.co`, publishableKey: key, ref };
 }
-function buildConfig({ poolerUri, appPassword, publishableKey }) {
-  const { ref, host, port } = parsePoolerUri(poolerUri);
-  if (!appPassword) throw new Error('앱 DB 비밀번호를 입력하세요.');
-  if (appPassword === DEFAULT_APP_PASSWORD) throw new Error('설정 SQL의 기본 비밀번호(CHANGE-ME-앱비밀번호)는 쓸 수 없습니다. SQL에서 비밀번호를 바꾸고 다시 실행하세요.');
-  if (!/^(sb_publishable_|eyJ)/.test(String(publishableKey || '').trim())) throw new Error('Publishable key(sb_publishable_...)를 입력하세요.');
-  return {
-    supabaseUrl: `https://${ref}.supabase.co`,
-    publishableKey: String(publishableKey).trim(),
-    dbUri: `postgresql://${encodeURIComponent('app_desktop.' + ref)}:${encodeURIComponent(appPassword)}@${host}:${port}/postgres`,
-    ref
-  };
-}
+// 예전 형식의 키(eyJ...)에 적힌 역할
+function jwtRole(key) { try { return JSON.parse(Buffer.from(String(key).split('.')[1], 'base64url').toString('utf8')).role || ''; } catch (_) { return ''; } }
 
-function getConfig() {
-  const c = readCfg();
-  return { supabaseUrl: c.supabaseUrl || '', publishableKey: c.publishableKey || '', dbUri: dec(c.dbUri), ref: c.ref || '', caCert: c.caCert || '' };
+// 앱에 미리 넣어 둔 연결 정보(connection.json, npm run connect로 만듦). 있으면 연결 설정 화면 없이 바로 로그인합니다.
+function bundledConfig() {
+  try { const o = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'connection.json'), 'utf8')); return buildConfig({ url: o.supabaseUrl, publishableKey: o.publishableKey }); }
+  catch (_) { return null; }
 }
-function isConfigured() { const c = getConfig(); return !!(c.supabaseUrl && c.publishableKey && c.dbUri); }
+function getConfig() {
+  let c = readCfg();
+  if (!c.supabaseUrl || !c.publishableKey) c = bundledConfig() || c; // 이 컴퓨터에서 직접 정한 연결이 우선입니다.
+  return { supabaseUrl: c.supabaseUrl || '', publishableKey: c.publishableKey || '', ref: c.ref || '' };
+}
+function isConfigured() { const c = getConfig(); return !!(c.supabaseUrl && c.publishableKey); }
+// v6.4 이하에서 저장한 DB 비밀번호와 인증서는 더 쓰지 않으므로 지웁니다.
+function dropOldSecrets() { const c = readCfg(); if (c.dbUri || c.caCert) { delete c.dbUri; delete c.caCert; writeCfg(c); } }
 function saveConfig(conf) {
   const c = readCfg();
-  Object.assign(c, { supabaseUrl: conf.supabaseUrl, publishableKey: conf.publishableKey, dbUri: enc(conf.dbUri), ref: conf.ref });
-  if (conf.caCert !== undefined) { if (conf.caCert) c.caCert = conf.caCert; else delete c.caCert; }
+  Object.assign(c, { supabaseUrl: conf.supabaseUrl, publishableKey: conf.publishableKey, ref: conf.ref });
+  delete c.dbUri; delete c.caCert;
   delete c.session; // 다른 프로젝트로 바꾸면 로그인을 다시 합니다.
   writeCfg(c);
   supa = null;
 }
 function setBackupDir(dir) { const c = readCfg(); c.backupDir = dir; writeCfg(c); }
 
-// 직원 컴퓨터 설정용 파일 (비밀번호가 들어 있으므로 설정 후 지우도록 안내합니다)
-function exportConfigObject() { const c = getConfig(); return { app: 'gyeongyang-baksa', v: 1, supabaseUrl: c.supabaseUrl, publishableKey: c.publishableKey, dbUri: c.dbUri, ref: c.ref, caCert: c.caCert || '' }; }
+// 직원 컴퓨터 설정용 파일. 비밀번호는 들어 있지 않습니다. (예전 버전에서 만든 파일도 읽습니다)
+function exportConfigObject() { const c = getConfig(); return { app: 'gyeongyang-baksa', v: 2, supabaseUrl: c.supabaseUrl, publishableKey: c.publishableKey }; }
 function importConfigObject(o) {
-  if (!o || o.app !== 'gyeongyang-baksa' || !o.dbUri || !o.supabaseUrl) throw new Error('경영박사 연결 파일이 아닙니다.');
-  if (o.caCert) parseCaCert(o.caCert);
-  saveConfig({ ...o, caCert: o.caCert || '' });
+  if (!o || o.app !== 'gyeongyang-baksa' || !o.supabaseUrl) throw new Error('경영박사 연결 파일이 아닙니다.');
+  saveConfig(buildConfig({ url: o.supabaseUrl, publishableKey: o.publishableKey }));
 }
 
 // ---------- Supabase 클라이언트 (로그인 + Storage) ----------
@@ -105,14 +101,21 @@ let db = null;           // electron/db.js Db
 let mode = 'none';       // none | online | offline
 let user = null;         // { email }
 
+let signupOpen = false;  // Supabase에서 '스스로 가입'이 켜져 있으면 true (보안 경고 표시용)
+
+const rpc = (name, args) => client().rpc(name, args);
 async function connectOnline() {
-  const c = getConfig();
-  const d = openPg(c.dbUri, { ca: c.caCert });
-  try { await d.query('SELECT 1 AS ok FROM company_info WHERE id=1'); }
-  catch (e) { await d.close(); throw e; }
+  const d = openApi(rpc);
+  await d.query('SELECT 1 AS ok FROM company_info WHERE id=1');
   if (db) await db.close();
-  d.setActor(user && user.email);
   db = d; mode = 'online';
+  dropOldSecrets();
+  authSettings(getConfig()).then(s => { signupOpen = s.disable_signup === false; }).catch(() => { });
+}
+async function authSettings(c) {
+  const r = await net.fetch(`${c.supabaseUrl}/auth/v1/settings`, { headers: { apikey: c.publishableKey } });
+  if (!r.ok) throw new Error(`Supabase 확인 실패 (HTTP ${r.status}). Project URL과 Publishable key를 확인하세요.`);
+  return r.json();
 }
 
 // 저장된 로그인 정보로 자동 접속 (앱 시작 시)
@@ -131,7 +134,6 @@ async function resume() {
     // 연결이 끊겼으면 온라인 상태를 해제합니다. (오프라인 보기 중이면 그대로 둡니다)
     if (mode === 'online') { await stopRealtime(); try { await db.close(); } catch (_) { } db = null; mode = 'none'; }
     if (isNetworkError(e)) return { ...state(), networkError: true, offlineAvailable: fs.existsSync(backupFile()) };
-    if (isCertError(e)) return { ...state(), certError: true, error: CERT_MSG };
     return { ...state(), error: e.message };
   }
   return state();
@@ -149,7 +151,6 @@ async function login(email, password) {
     return { ok: true, ...state() };
   } catch (e) {
     if (isNetworkError(e)) return { ok: false, networkError: true, offlineAvailable: fs.existsSync(backupFile()), error: '인터넷에 연결할 수 없습니다.' };
-    if (isCertError(e)) return { ok: false, certError: true, error: CERT_MSG };
     return { ok: false, error: e.message };
   }
 }
@@ -173,71 +174,16 @@ async function goOffline() {
   return state();
 }
 
-// ---------- DB 서버 인증서 (CA) ----------
-const CERT_MSG = 'DB 서버의 인증서를 확인하지 못했습니다. Supabase의 인증서가 바뀌었을 수 있습니다. 대시보드(Database Settings → SSL Configuration)에서 인증서를 다시 내려받아 등록하거나, 백업 · 연결 화면에서 인증서 확인을 끄세요.';
-// PEM 형식의 CA 인증서를 확인하고 정보를 돌려줍니다.
-function parseCaCert(pem) {
-  const text = String(pem || '');
-  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
-  if (!blocks) throw new Error('인증서 파일 형식이 아닙니다. Supabase에서 내려받은 .crt 파일을 고르세요.');
-  const certs = blocks.map(b => new crypto.X509Certificate(b));
-  const c = certs[0];
-  if (!c.ca) throw new Error('CA 인증서가 아닙니다. Supabase에서 내려받은 인증서 파일(prod-ca-....crt)을 고르세요.');
-  const validTo = new Date(c.validTo);
-  if (validTo < new Date()) throw new Error(`유효 기간이 끝난 인증서입니다. (${validTo.toISOString().slice(0, 10)}) 새 인증서를 내려받으세요.`);
-  return { pem: blocks.join('\n') + '\n', subject: c.subject.replace(/\n/g, ', '), validTo: validTo.toISOString(), count: certs.length };
-}
-// 인증서를 등록하기 전에, 그 인증서로 실제 접속이 되는지 확인합니다.
-async function setCaCert(pem) {
-  const info = parseCaCert(pem);
-  const c = getConfig();
-  if (!c.dbUri) throw new Error('먼저 Supabase 연결 설정을 하세요.');
-  const d = openPg(c.dbUri, { ca: info.pem });
-  try { await d.query('SELECT 1 AS ok FROM company_info WHERE id=1'); }
-  catch (e) {
-    if (isCertError(e)) throw new Error('이 인증서로는 DB 서버를 확인할 수 없습니다. Supabase 대시보드에서 이 프로젝트의 인증서를 내려받았는지 확인하세요. (' + (e.code || e.message) + ')');
-    if (isNetworkError(e)) throw new Error('인터넷에 연결된 상태에서 등록하세요.');
-    throw e;
-  } finally { await d.close(); }
-  const cfg = readCfg(); cfg.caCert = info.pem; writeCfg(cfg);
-  if (mode === 'online') await connectOnline();
-  return info;
-}
-async function clearCaCert() {
-  const cfg = readCfg(); delete cfg.caCert; writeCfg(cfg);
-  if (mode === 'online') await connectOnline();
-}
-function tlsInfo() {
-  const c = getConfig();
-  if (!c.caCert) return { verified: false };
-  try { const i = parseCaCert(c.caCert); return { verified: true, subject: i.subject, validTo: i.validTo }; }
-  catch (e) { return { verified: true, error: e.message }; }
-}
-
 function state() {
   let lastBackup = null;
   try { lastBackup = fs.statSync(backupFile()).mtime.toISOString(); } catch (_) { }
-  return { configured: isConfigured(), mode, user, backupDir: backupDir(), lastBackup, projectRef: getConfig().ref, tls: tlsInfo() };
+  return { configured: isConfigured(), mode, user, backupDir: backupDir(), lastBackup, projectRef: getConfig().ref, signupOpen };
 }
 
 async function testConnection(conf) {
   const c = buildConfig(conf);
-  // 1) DB 접속 (이미 등록한 인증서가 있으면 같이 확인)
-  const d = openPg(c.dbUri, { ca: getConfig().caCert });
-  try { await d.query('SELECT 1 AS ok FROM company_info WHERE id=1'); }
-  catch (e) {
-    await d.close();
-    const m = String(e.message || e);
-    if (/password authentication failed/i.test(m)) throw new Error('앱 DB 비밀번호가 맞지 않습니다. (설정 SQL에 넣은 비밀번호)');
-    if (/company_info.*does not exist|relation .* does not exist/i.test(m)) throw new Error('설정 SQL(setup.sql)을 아직 실행하지 않았습니다.');
-    if (/Tenant or user not found/i.test(m)) throw new Error('app_desktop 계정을 찾지 못했습니다. 설정 SQL을 실행했는지 확인하세요.');
-    if (isCertError(e)) throw new Error(CERT_MSG);
-    throw new Error('DB 접속 실패: ' + m);
-  }
-  await d.close();
-  // 2) Supabase API (로그인 서버)
-  const r = await net.fetch(`${c.supabaseUrl}/auth/v1/settings`, { headers: { apikey: c.publishableKey } });
-  if (!r.ok) throw new Error(`Supabase API 확인 실패 (HTTP ${r.status}). Publishable key를 확인하세요.`);
+  try { await authSettings(c); }
+  catch (e) { if (isNetworkError(e)) throw new Error('Supabase에 접속할 수 없습니다. 인터넷 연결과 Project URL을 확인하세요.'); throw e; }
   return c;
 }
 
@@ -310,10 +256,9 @@ async function invokeFunction(name, body) {
 }
 
 module.exports = {
-  setCaCert, clearCaCert, parseCaCert, CERT_MSG, isCertError,
   invokeFunction, startRealtime, stopRealtime,
   getDb: () => db, getMode: () => mode, getUser: () => user, state, resume, login, logout, goOffline,
   connectOnline, testConnection, buildConfig, saveConfig, isConfigured, getConfig, exportConfigObject, importConfigObject,
   backupDir, backupFile, setBackupDir, defaultBackupDir,
-  storagePathFor, uploadBuffer, downloadToFile, removeObjects, contentType, parsePoolerUri, isNetworkError
+  storagePathFor, uploadBuffer, downloadToFile, removeObjects, contentType, isNetworkError
 };
