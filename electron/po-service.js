@@ -2,11 +2,22 @@
 // 중간에 오류가 나면 전체가 취소되므로, 품목이 빠진 PO나 금액이 맞지 않는 결제 상태가 남지 않습니다.
 // db는 electron/db.js의 Db (query/one/run/tx). Electron에 의존하지 않으므로 tests에서 PGlite로 검사합니다.
 
+// 동시 수정 확인: 창을 열 때 읽은 row_version과 지금 DB의 값이 다르면 저장하지 않습니다.
+const CONFLICT_MSG = '다른 사람(또는 다른 기기)이 이 항목을 먼저 바꿨습니다. 창을 닫고 다시 열어서 바뀐 내용을 확인한 뒤 다시 저장하세요.';
+function checkVersion(cur, version) {
+  if (version == null || version === '') return; // 버전을 보내지 않으면(예전 화면) 확인하지 않습니다.
+  if (cur.row_version != null && Number(cur.row_version) !== Number(version)) {
+    const e = new Error(CONFLICT_MSG); e.code = 'CONFLICT'; throw e;
+  }
+}
+const lockSql = db => db.kind === 'sqlite' ? '' : ' FOR UPDATE';
+
 const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 
 // 품목과 할인, 세율로 금액을 계산합니다. 화면이 보낸 합계는 믿지 않고 여기서 다시 계산합니다.
 function calcTotals(items, discount, discountType, hstRate) {
-  const sub = round2(items.reduce((s, it) => s + it.qty * it.price, 0));
+  // 줄마다 반올림한 금액을 더합니다. (인보이스에 찍히는 줄 금액의 합과 같아지도록)
+  const sub = round2(items.reduce((s, it) => s + round2(it.qty * it.price), 0));
   const disc = discountType === '%' ? round2(sub * discount / 100) : round2(discount);
   const net = round2(sub - disc);
   const hst = round2(net * hstRate / 100);
@@ -14,46 +25,51 @@ function calcTotals(items, discount, discountType, hstRate) {
 }
 
 // 결제 기록 합계로 결제 상태를 다시 계산합니다. 사용자가 Cancelled로 지정한 주문은 그대로 둡니다.
+// 계산은 DB 함수 recalc_payment가 합니다. (휴대폰 앱의 배달 · 입금 탭과 같은 규칙)
+const jsonOf = v => (typeof v === 'string' ? JSON.parse(v) : v);
 async function recalcPayment(t, poId) {
-  const po = await t.one('SELECT total,payment_status FROM purchase_orders WHERE id=?', [poId]);
-  if (!po) return null;
-  const paid = round2((await t.one('SELECT COALESCE(SUM(amount),0) AS s FROM payment_log WHERE po_id=?', [poId])).s);
-  let status = po.payment_status;
-  if (status !== 'Cancelled') status = paid <= 0 ? 'Unpaid' : paid >= round2(po.total) - 0.005 ? 'Paid' : 'Partial';
-  await t.run('UPDATE purchase_orders SET paid_amount=?,payment_status=? WHERE id=?', [paid, status, poId]);
-  return { paid, status };
+  const r = jsonOf((await t.one('SELECT recalc_payment(?) AS r', [poId])).r);
+  return r ? { paid: Number(r.paid), status: r.status } : null;
 }
+
+// 수량은 소수 셋째 자리까지 (예: 0.5kg, 1.25인분)
+const roundQty = q => Math.round((parseFloat(q) || 0) * 1000) / 1000;
 
 function normalizeItems(items) {
   return (items || [])
-    .map(it => ({ catId: Number(it.catId) || null, name: String(it.name || ''), qty: parseInt(it.qty, 10) || 0, price: Number(it.price) || 0 }))
+    .map(it => ({ catId: Number(it.catId) || null, name: String(it.name || ''), qty: roundQty(it.qty), price: Math.round((Number(it.price) || 0) * 10000) / 10000 }))
     .filter(it => it.catId && it.qty > 0);
 }
 
 // PO 저장 (id가 있으면 수정, 없으면 새로 만듦). 반환: { ok, id, ...금액 }
 async function savePO(db, data) {
   const items = normalizeItems(data.items);
-  if (!data.customerId) throw new Error('Please select a customer');
-  if (!data.orderDate) throw new Error('Order Date is required');
-  if (!items.length) throw new Error('Add at least one item');
+  if (!data.customerId) throw new Error('거래처를 선택하세요.');
+  if (!data.orderDate) throw new Error('주문일을 입력하세요.');
+  if (!items.length) throw new Error('품목을 하나 이상 넣으세요.');
   const discount = Number(data.discount) || 0;
   const discountType = data.discountType === '%' ? '%' : '$';
   const gstR = Number(data.gstRate) || 0, pstR = Number(data.pstRate) || 0, hstR = Number(data.hstRate) || 0;
   const t0 = calcTotals(items, discount, discountType, hstR);
-  if (t0.net < 0) throw new Error('Discount is larger than the subtotal');
+  if (t0.net < 0) throw new Error('할인이 소계보다 큽니다.');
 
+  // 제품별 수량 (배달한 주문의 수량이 바뀌었는지 비교)
+  const qtyKey = list => { const m = {}; for (const [c, q] of list) if (c) m[c] = roundQty((m[c] || 0) + Number(q)); return Object.keys(m).sort().map(k => k + ':' + m[k]).join(','); };
   const id = await db.tx(async (t) => {
-    let id = Number(data.id) || null;
+    let id = Number(data.id) || null, stockChanged = false;
     const vals = [Number(data.customerId), data.orderDate, data.deliveryDate || '', discount, discountType,
       0, 0, t0.hst, gstR, pstR, hstR, data.paymentMethod || 'CASH', t0.subtotal, t0.total, data.note || ''];
     if (id) {
-      const cur = await t.one('SELECT payment_status FROM purchase_orders WHERE id=?', [id]);
-      if (!cur) throw new Error('PO not found');
+      const cur = await t.one('SELECT payment_status,row_version,delivered FROM purchase_orders WHERE id=?' + lockSql(db), [id]);
+      if (!cur) throw new Error('주문을 찾지 못했습니다. (다른 곳에서 지웠을 수 있습니다)');
+      checkVersion(cur, data.version);
       // 결제 상태는 결제 기록으로 다시 계산합니다. Cancelled만 사용자가 직접 지정하거나 해제할 수 있습니다.
       const status = data.cancelled ? 'Cancelled' : (cur.payment_status === 'Cancelled' ? 'Unpaid' : cur.payment_status);
       await t.run(`UPDATE purchase_orders SET customer_id=?,order_date=?,delivery_date=?,discount=?,discount_type=?,
         tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=?,payment_method=?,subtotal=?,total=?,note=?,payment_status=? WHERE id=?`,
         [...vals, status, id]);
+      const before = await t.query('SELECT catalog_id,qty FROM po_items WHERE po_id=?', [id]);
+      stockChanged = Number(cur.delivered) === 1 && qtyKey(before.map(b => [b.catalog_id, b.qty])) !== qtyKey(items.map(i => [i.catId, i.qty]));
       await t.run('DELETE FROM po_items WHERE po_id=?', [id]);
     } else {
       id = Number((await t.one(`INSERT INTO purchase_orders (customer_id,order_date,delivery_date,discount,discount_type,
@@ -64,6 +80,7 @@ async function savePO(db, data) {
       await t.run('INSERT INTO po_items (po_id,catalog_id,product_name,qty,price,total) VALUES (?,?,?,?,?,?)',
         [id, it.catId, it.name, it.qty, it.price, round2(it.qty * it.price)]);
     }
+    if (stockChanged) await t.query('SELECT stock_sync_po(?) AS r', [id]); // 이미 배달한 주문의 수량을 고치면 재고도 맞춥니다.
     await recalcPayment(t, id);
     return id;
   });
@@ -76,79 +93,60 @@ async function deletePO(db, id) {
   return { ok: true };
 }
 
+// 입금 기록, 입금 삭제, 여러 주문 한 번에 입금은 DB 함수(add_payment, delete_payment, pay_orders)가 처리합니다.
+// 휴대폰 앱도 같은 함수를 부르므로 어느 기기에서 기록해도 결과가 같습니다.
 async function addPayment(db, poId, amount, date, note) {
-  amount = round2(amount);
-  if (!(amount > 0)) throw new Error('Enter a payment amount');
-  if (!date) throw new Error('Enter a date');
-  const r = await db.tx(async (t) => {
-    if (!(await t.one('SELECT id FROM purchase_orders WHERE id=?', [poId]))) throw new Error('PO not found');
-    await t.run('INSERT INTO payment_log (po_id,amount,date,note) VALUES (?,?,?,?)', [poId, amount, date, note || '']);
-    return recalcPayment(t, poId);
-  });
-  return { ok: true, ...r };
+  if (!(round2(amount) > 0)) throw new Error('받은 금액을 입력하세요.');
+  if (!date) throw new Error('날짜를 입력하세요.');
+  const r = jsonOf((await db.tx(t => t.one('SELECT add_payment(?,?,?,?) AS r', [Number(poId), round2(amount), date, note || '']))).r);
+  return { ok: true, paid: Number(r.paid), status: r.status, remaining: Number(r.remaining), logId: Number(r.log_id) };
 }
 
 async function deletePayment(db, poId, logId) {
-  const r = await db.tx(async (t) => {
-    await t.run('DELETE FROM payment_log WHERE id=? AND po_id=?', [logId, poId]);
-    return recalcPayment(t, poId);
-  });
-  return { ok: true, ...r };
+  const r = jsonOf((await db.tx(t => t.one('SELECT delete_payment(?,?) AS r', [Number(poId), Number(logId)]))).r);
+  return { ok: true, paid: Number(r.paid), status: r.status, deleted: Number(r.deleted) || 0 };
 }
 
-// 재고 수량 조정. 재고보다 많이 사용하려 하면 아무것도 바꾸지 않고 오류를 냅니다.
-// (UPDATE 한 문장으로 확인과 변경을 함께 하므로, 두 사람이 동시에 조정해도 재고가 음수가 되지 않습니다)
-async function adjustMaterial(db, id, type, qty) {
-  qty = Number(qty) || 0;
-  if (!(qty > 0)) throw new Error('Quantity must be greater than 0');
-  const delta = type === 'use' ? -qty : qty;
-  const rows = await db.query('UPDATE materials SET quantity=quantity+? WHERE id=? AND quantity+?>=-0.000001 RETURNING quantity', [delta, id, delta]);
-  if (!rows.length) {
-    if (!(await db.one('SELECT id FROM materials WHERE id=?', [id]))) throw new Error('Item not found');
-    throw new Error('Not enough stock');
-  }
-  return { ok: true, quantity: rows[0].quantity };
+// 여러 주문을 한 번에 입금 (오래된 주문부터 채움). 반환: { payments:[{po_id,log_id,amount}], extra }
+async function payOrders(db, poIds, amount, date, note) {
+  const ids = (poIds || []).map(Number).filter(n => n > 0);
+  if (!ids.length) throw new Error('입금할 주문을 고르세요.');
+  if (!(round2(amount) > 0)) throw new Error('받은 금액을 입력하세요.');
+  if (!date) throw new Error('날짜를 입력하세요.');
+  const r = jsonOf((await db.tx(t => t.one('SELECT pay_orders(CAST(? AS BIGINT[]),?,?,?) AS r', ['{' + ids.join(',') + '}', round2(amount), date, note || '']))).r);
+  return { ok: true, payments: r.payments, extra: Number(r.extra) || 0 };
 }
 
-// ---------- 고객 ID (C-01 개인 / I-01 거래처) ----------
-// 지금까지 쓴 가장 큰 번호(id_counters)와 현재 남아 있는 가장 큰 번호 중 큰 값에 1을 더합니다.
-function custPrefix(type) { return type === 'business' ? 'I' : 'C'; }
-async function nextCustNumber(t, prefix) {
-  const used = await t.one('SELECT last FROM id_counters WHERE prefix=?', [prefix]);
-  const existing = await t.one("SELECT MAX(CAST(SUBSTR(cust_id, 3) AS INTEGER)) AS n FROM customers WHERE cust_id LIKE ?", [prefix + '-%']);
-  return Math.max(used ? Number(used.last) : 0, (existing && Number(existing.n)) || 0) + 1;
+// ---------- 제품 재고 ----------
+// kind: make(만들었음), use(주문이 아닌 이유로 뺌), set(실제 수량 맞추기). 계산은 DB 함수 add_stock이 합니다.
+async function addStock(db, catalogId, kind, qty, note) {
+  const r = jsonOf((await db.tx(t => t.one('SELECT add_stock(?,?,?,?) AS r', [Number(catalogId), kind, roundQty(qty), note || '']))).r);
+  return { ok: true, onHand: Number(r.on_hand), moveId: r.move_id == null ? null : Number(r.move_id) };
 }
-function formatCustId(prefix, n) { return `${prefix}-${String(n).padStart(2, '0')}`; }
-
-// 등록 화면에 미리 보여줄 다음 ID (번호를 사용하지는 않습니다)
-async function peekCustId(db, type) {
-  const prefix = custPrefix(type);
-  return formatCustId(prefix, await nextCustNumber(db, prefix));
+async function deleteStockMove(db, moveId) {
+  const r = jsonOf((await db.tx(t => t.one('SELECT delete_stock_move(?) AS r', [Number(moveId)]))).r);
+  return { ok: true, onHand: Number(r.on_hand) };
 }
 
-async function addCustomer(db, data) {
-  const type = data.type === 'business' ? 'business' : 'individual';
-  const name = String(data.name || '').trim();
-  if (!name) throw new Error('Name is required');
-  return db.tx(async (t) => {
-    const prefix = custPrefix(type);
-    // 두 컴퓨터에서 동시에 등록해도 번호가 겹치지 않도록 번호 행을 잠급니다.
-    await t.run('INSERT INTO id_counters (prefix,last) VALUES (?,0) ON CONFLICT(prefix) DO NOTHING', [prefix]);
-    if (t.kind !== 'sqlite') await t.query('SELECT last FROM id_counters WHERE prefix=? FOR UPDATE', [prefix]);
-    const n = await nextCustNumber(t, prefix);
-    const custId = formatCustId(prefix, n);
-    const row = await t.one('INSERT INTO customers (cust_id,type,name,phone,address,discount_rate) VALUES (?,?,?,?,?,?) RETURNING id',
-      [custId, type, name, data.phone || '', data.address || '', type === 'business' ? (Number(data.discountRate) || 0) : 0]);
-    await t.run('UPDATE id_counters SET last=? WHERE prefix=?', [n, prefix]);
-    return { ok: true, id: Number(row.id), custId };
-  });
+// ---------- 거래처 (이름, 전화, 주소, 노트) ----------
+// 같은 이름이 있으면 { needConfirm, same }을 돌려주고, confirm이 true일 때 'A', 'B', 'C'를 붙여 저장합니다.
+async function addCustomer(db, d) {
+  const r = jsonOf((await db.tx(t => t.one('SELECT add_customer(?,?,?,?,?) AS r', [String(d.name || ''), d.phone || '', d.address || '', d.note || '', !!d.confirm]))).r);
+  if (r.need_confirm) return { ok: true, needConfirm: true, same: r.same };
+  return { ok: true, id: Number(r.id), custId: r.cust_id, name: r.name };
+}
+async function updateCustomer(db, d) {
+  const v = d.version == null || d.version === '' ? null : Number(d.version);
+  const r = jsonOf((await db.tx(t => t.one('SELECT update_customer(?,?,?,?,?,?) AS r', [Number(d.id), String(d.name || ''), d.phone || '', d.address || '', d.note || '', v]))).r);
+  if (r.conflict) throw new Error(CONFLICT_MSG);
+  return { ok: true, id: Number(r.id), name: r.name };
 }
 
 // Expense 저장 (새로 만들기 또는 수정) + 영수증 품목 라인을 한 번에 바꿉니다. (중간에 실패하면 모두 취소)
 // 품목은 '무엇을 샀는지' 기록용이고, 세금은 hst(영수증의 HST 총액)만 씁니다.
 async function saveExpense(db, d) {
   const name = String(d.name || '').trim();
-  if (!name) throw new Error('Expense 이름을 입력하세요.');
+  if (!name) throw new Error('지출 이름을 입력하세요.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date || ''))) throw new Error('날짜를 입력하세요.');
   const amount = round2(d.amount);
   if (!(amount >= 0)) throw new Error('금액을 확인하세요.');
@@ -157,15 +155,23 @@ async function saveExpense(db, d) {
   const items = (Array.isArray(d.items) ? d.items : [])
     .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unit_price: round2(i.unit_price ?? i.unitPrice), amount: round2(i.amount), taxable: i.taxable ? 1 : 0, hst: round2(i.hst) }))
     .filter(i => i.description || i.amount);
-  const vals = [name, amount, d.date, d.note || '', d.receiptPath || '', 0, 0, hst, Number(d.gstRate) || 0, Number(d.pstRate) || 0, Number(d.hstRate) || 0];
+  const category = String(d.category || '').trim().slice(0, 10);
+  const vals = [name, amount, d.date, d.note || '', d.receiptPath || '', 0, 0, hst, Number(d.gstRate) || 0, Number(d.pstRate) || 0, Number(d.hstRate) || 0, category];
   const id = await db.tx(async (t) => {
     let eid = Number(d.id) || 0;
     if (eid) {
-      const r = await t.run('UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=? WHERE id=?', [...vals, eid]);
-      if (!r.changes) throw new Error('Expense를 찾지 못했습니다. (다른 컴퓨터에서 지웠을 수 있습니다)');
+      const cur = await t.one('SELECT row_version FROM expenses WHERE id=?' + lockSql(db), [eid]);
+      if (!cur) throw new Error('지출 기록을 찾지 못했습니다. (다른 컴퓨터에서 지웠을 수 있습니다)');
+      checkVersion(cur, d.version);
+      const r = await t.run('UPDATE expenses SET name=?,amount=?,date=?,note=?,receipt_path=?,tax_gst=?,tax_pst=?,tax_hst=?,tax_gst_rate=?,tax_pst_rate=?,tax_hst_rate=?,category=? WHERE id=?', [...vals, eid]);
+      if (!r.changes) throw new Error('지출 기록을 찾지 못했습니다. (다른 컴퓨터에서 지웠을 수 있습니다)');
+      // 품목이 그대로면 손대지 않습니다. (변경 기록에 쓸데없는 줄이 쌓이지 않게)
+      const curItems = await t.query('SELECT description,qty,unit_price,amount,taxable,hst FROM expense_items WHERE expense_id=? ORDER BY line_no,id', [eid]);
+      const key = a => JSON.stringify(a.map(i => [i.description, Number(i.qty), round2(i.unit_price), round2(i.amount), Number(i.taxable) ? 1 : 0, round2(i.hst)]));
+      if (key(curItems) === key(items)) return eid;
       await t.run('DELETE FROM expense_items WHERE expense_id=?', [eid]);
     } else {
-      eid = Number((await t.one('INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id', vals)).id);
+      eid = Number((await t.one('INSERT INTO expenses (name,amount,date,note,receipt_path,tax_gst,tax_pst,tax_hst,tax_gst_rate,tax_pst_rate,tax_hst_rate,category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id', vals)).id);
     }
     for (let k = 0; k < items.length; k++) {
       const i = items[k];
@@ -176,4 +182,4 @@ async function saveExpense(db, d) {
   return { ok: true, id, items: items.length };
 }
 
-module.exports = { peekCustId, addCustomer, round2, calcTotals, recalcPayment, savePO, deletePO, addPayment, deletePayment, adjustMaterial, saveExpense };
+module.exports = { addCustomer, updateCustomer, addStock, deleteStockMove, round2, calcTotals, recalcPayment, savePO, deletePO, addPayment, deletePayment, payOrders, saveExpense, CONFLICT_MSG };

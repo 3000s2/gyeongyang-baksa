@@ -35,7 +35,9 @@ class OfflineError extends Error {
 
 // 공통 인터페이스: query(sql, params) → rows, run(sql, params) → { changes, rows }, tx(async fn)
 class Db {
-  constructor(kind, handle) { this.kind = kind; this.h = handle; }
+  constructor(kind, handle) { this.kind = kind; this.h = handle; this.actor = null; this.onWrite = null; }
+  // actor: 지금 로그인한 사람(이메일). 저장할 때마다 DB의 변경 기록(audit_log)에 이 이름이 남습니다.
+  setActor(email) { this.actor = email ? String(email).slice(0, 200) : null; }
   get readonly() { return this.kind === 'sqlite'; }
 
   async _exec(client, sql, params = []) {
@@ -55,17 +57,27 @@ class Db {
 
   async query(sql, params) { return (await this._exec(this.h, sql, params)).rows; }
   async one(sql, params) { return (await this.query(sql, params))[0]; }
-  async run(sql, params) { return this._exec(this.h, sql, params); }
+  // 저장은 트랜잭션 안에서 실행해서, 변경 기록에 누가 바꿨는지(app.user)가 함께 남게 합니다.
+  async run(sql, params) {
+    if (this.onWrite) this.onWrite();
+    if (this.actor && this.kind !== 'sqlite') return this.tx(t => t.run(sql, params));
+    return this._exec(this.h, sql, params);
+  }
+  async _setActor(client) {
+    if (this.actor) await this._exec(client, "SELECT set_config('app.user', ?, true)", [this.actor]);
+  }
 
   // 트랜잭션: fn에 같은 연결을 쓰는 t(query/one/run)를 넘깁니다. 오류가 나면 전부 되돌립니다.
   async tx(fn) {
+    if (this.onWrite) this.onWrite();
     if (this.kind === 'sqlite') throw new OfflineError();
     if (this.kind === 'pglite') {
-      return this.h.transaction(async (trx) => fn(this._bind(trx)));
+      return this.h.transaction(async (trx) => { await this._setActor(trx); return fn(this._bind(trx)); });
     }
     const client = await this.h.connect();
     try {
       await client.query('BEGIN');
+      await this._setActor(client);
       const res = await fn(this._bind(client));
       await client.query('COMMIT');
       return res;
@@ -94,13 +106,22 @@ class Db {
   }
 }
 
-// Supabase 접속. connection: { connectionString } (Session pooler, 포트 5432)
-function openPg(connectionString) {
+// SSL 설정: Supabase 인증서(CA)를 등록했으면 서버 인증서와 주소(hostname)까지 확인합니다. (verify-full)
+// 등록하지 않았으면 암호화만 하고 확인은 하지 않습니다.
+function sslOptions(ca) {
+  return ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: false };
+}
+// 인증서 확인 실패인지 (설정 화면에서 안내하기 위해)
+function isCertError(e) {
+  return /SELF_SIGNED|UNABLE_TO_VERIFY|CERT_|ERR_TLS_CERT|certificate|altname/i.test(String((e && (e.code || '')) + ' ' + ((e && e.message) || '')));
+}
+
+// Supabase 접속 (Session pooler, 포트 5432)
+function openPg(connectionString, opts = {}) {
   const { Pool } = require('pg');
   const pool = new Pool({
     connectionString,
-    // Supabase는 SSL 접속만 받습니다. 인증서는 Supabase 자체 CA가 발급해서, 서명 확인은 하지 않습니다. (ISSUES.md 참고)
-    ssl: { rejectUnauthorized: false },
+    ssl: sslOptions(opts.ca),
     max: 4,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000
@@ -116,4 +137,4 @@ function openSqliteReadonly(file) {
 
 function wrapPglite(pglite) { return new Db('pglite', pglite); }
 
-module.exports = { Db, OfflineError, openPg, openSqliteReadonly, wrapPglite, toPgParams, normalizeRows };
+module.exports = { Db, OfflineError, openPg, sslOptions, isCertError, openSqliteReadonly, wrapPglite, toPgParams, normalizeRows };

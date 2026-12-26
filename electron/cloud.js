@@ -2,7 +2,8 @@
 const { app, safeStorage, net } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { openPg, openSqliteReadonly } = require('./db');
+const { openPg, openSqliteReadonly, isCertError } = require('./db');
+const crypto = require('crypto');
 
 const userDataDir = app.getPath('userData');
 const CONFIG_FILE = path.join(userDataDir, 'cloud-config.json');
@@ -53,12 +54,13 @@ function buildConfig({ poolerUri, appPassword, publishableKey }) {
 
 function getConfig() {
   const c = readCfg();
-  return { supabaseUrl: c.supabaseUrl || '', publishableKey: c.publishableKey || '', dbUri: dec(c.dbUri), ref: c.ref || '' };
+  return { supabaseUrl: c.supabaseUrl || '', publishableKey: c.publishableKey || '', dbUri: dec(c.dbUri), ref: c.ref || '', caCert: c.caCert || '' };
 }
 function isConfigured() { const c = getConfig(); return !!(c.supabaseUrl && c.publishableKey && c.dbUri); }
 function saveConfig(conf) {
   const c = readCfg();
   Object.assign(c, { supabaseUrl: conf.supabaseUrl, publishableKey: conf.publishableKey, dbUri: enc(conf.dbUri), ref: conf.ref });
+  if (conf.caCert !== undefined) { if (conf.caCert) c.caCert = conf.caCert; else delete c.caCert; }
   delete c.session; // 다른 프로젝트로 바꾸면 로그인을 다시 합니다.
   writeCfg(c);
   supa = null;
@@ -66,10 +68,11 @@ function saveConfig(conf) {
 function setBackupDir(dir) { const c = readCfg(); c.backupDir = dir; writeCfg(c); }
 
 // 직원 컴퓨터 설정용 파일 (비밀번호가 들어 있으므로 설정 후 지우도록 안내합니다)
-function exportConfigObject() { const c = getConfig(); return { app: 'gyeongyang-baksa', v: 1, supabaseUrl: c.supabaseUrl, publishableKey: c.publishableKey, dbUri: c.dbUri, ref: c.ref }; }
+function exportConfigObject() { const c = getConfig(); return { app: 'gyeongyang-baksa', v: 1, supabaseUrl: c.supabaseUrl, publishableKey: c.publishableKey, dbUri: c.dbUri, ref: c.ref, caCert: c.caCert || '' }; }
 function importConfigObject(o) {
   if (!o || o.app !== 'gyeongyang-baksa' || !o.dbUri || !o.supabaseUrl) throw new Error('경영박사 연결 파일이 아닙니다.');
-  saveConfig(o);
+  if (o.caCert) parseCaCert(o.caCert);
+  saveConfig({ ...o, caCert: o.caCert || '' });
 }
 
 // ---------- Supabase 클라이언트 (로그인 + Storage) ----------
@@ -79,12 +82,11 @@ const authStorage = {
   setItem: (k, v) => { const c = readCfg(); c.session = c.session || {}; c.session[k] = enc(v); writeCfg(c); },
   removeItem: (k) => { const c = readCfg(); if (c.session) { delete c.session[k]; writeCfg(c); } }
 };
-// Electron 28의 Node(18)에는 WebSocket이 없어서 supabase-js가 시작하지 못합니다. 'ws' 패키지를 대신 넘겨 줍니다.
+// Supabase 클라이언트 설정. (Electron 45의 Node 24에는 WebSocket이 기본으로 들어 있어 따로 넘길 필요가 없습니다)
 function clientOptions(storage, fetchFn) {
   return {
     auth: { storage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
-    global: { fetch: fetchFn },
-    realtime: { transport: require('ws') }
+    global: { fetch: fetchFn }
   };
 }
 function client() {
@@ -105,10 +107,11 @@ let user = null;         // { email }
 
 async function connectOnline() {
   const c = getConfig();
-  const d = openPg(c.dbUri);
+  const d = openPg(c.dbUri, { ca: c.caCert });
   try { await d.query('SELECT 1 AS ok FROM company_info WHERE id=1'); }
   catch (e) { await d.close(); throw e; }
   if (db) await db.close();
+  d.setActor(user && user.email);
   db = d; mode = 'online';
 }
 
@@ -126,8 +129,9 @@ async function resume() {
     await connectOnline();
   } catch (e) {
     // 연결이 끊겼으면 온라인 상태를 해제합니다. (오프라인 보기 중이면 그대로 둡니다)
-    if (mode === 'online') { try { await db.close(); } catch (_) { } db = null; mode = 'none'; }
+    if (mode === 'online') { await stopRealtime(); try { await db.close(); } catch (_) { } db = null; mode = 'none'; }
     if (isNetworkError(e)) return { ...state(), networkError: true, offlineAvailable: fs.existsSync(backupFile()) };
+    if (isCertError(e)) return { ...state(), certError: true, error: CERT_MSG };
     return { ...state(), error: e.message };
   }
   return state();
@@ -145,11 +149,13 @@ async function login(email, password) {
     return { ok: true, ...state() };
   } catch (e) {
     if (isNetworkError(e)) return { ok: false, networkError: true, offlineAvailable: fs.existsSync(backupFile()), error: '인터넷에 연결할 수 없습니다.' };
+    if (isCertError(e)) return { ok: false, certError: true, error: CERT_MSG };
     return { ok: false, error: e.message };
   }
 }
 
 async function logout() {
+  await stopRealtime();
   try { await client().auth.signOut(); } catch (_) { authStorage.removeItem(Object.keys(readCfg().session || {})[0] || ''); }
   const c = readCfg(); delete c.session; writeCfg(c);
   if (db) await db.close();
@@ -159,6 +165,7 @@ async function logout() {
 
 // 인터넷이 없을 때: 로컬 백업 사본을 보기 전용으로 엽니다.
 async function goOffline() {
+  await stopRealtime();
   const f = backupFile();
   if (!fs.existsSync(f)) throw new Error('로컬 백업 사본이 없습니다. 인터넷에 연결해서 한 번 로그인해야 백업이 만들어집니다.');
   if (db) await db.close();
@@ -166,16 +173,57 @@ async function goOffline() {
   return state();
 }
 
+// ---------- DB 서버 인증서 (CA) ----------
+const CERT_MSG = 'DB 서버의 인증서를 확인하지 못했습니다. Supabase의 인증서가 바뀌었을 수 있습니다. 대시보드(Database Settings → SSL Configuration)에서 인증서를 다시 내려받아 등록하거나, 백업 · 연결 화면에서 인증서 확인을 끄세요.';
+// PEM 형식의 CA 인증서를 확인하고 정보를 돌려줍니다.
+function parseCaCert(pem) {
+  const text = String(pem || '');
+  const blocks = text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+  if (!blocks) throw new Error('인증서 파일 형식이 아닙니다. Supabase에서 내려받은 .crt 파일을 고르세요.');
+  const certs = blocks.map(b => new crypto.X509Certificate(b));
+  const c = certs[0];
+  if (!c.ca) throw new Error('CA 인증서가 아닙니다. Supabase에서 내려받은 인증서 파일(prod-ca-....crt)을 고르세요.');
+  const validTo = new Date(c.validTo);
+  if (validTo < new Date()) throw new Error(`유효 기간이 끝난 인증서입니다. (${validTo.toISOString().slice(0, 10)}) 새 인증서를 내려받으세요.`);
+  return { pem: blocks.join('\n') + '\n', subject: c.subject.replace(/\n/g, ', '), validTo: validTo.toISOString(), count: certs.length };
+}
+// 인증서를 등록하기 전에, 그 인증서로 실제 접속이 되는지 확인합니다.
+async function setCaCert(pem) {
+  const info = parseCaCert(pem);
+  const c = getConfig();
+  if (!c.dbUri) throw new Error('먼저 Supabase 연결 설정을 하세요.');
+  const d = openPg(c.dbUri, { ca: info.pem });
+  try { await d.query('SELECT 1 AS ok FROM company_info WHERE id=1'); }
+  catch (e) {
+    if (isCertError(e)) throw new Error('이 인증서로는 DB 서버를 확인할 수 없습니다. Supabase 대시보드에서 이 프로젝트의 인증서를 내려받았는지 확인하세요. (' + (e.code || e.message) + ')');
+    if (isNetworkError(e)) throw new Error('인터넷에 연결된 상태에서 등록하세요.');
+    throw e;
+  } finally { await d.close(); }
+  const cfg = readCfg(); cfg.caCert = info.pem; writeCfg(cfg);
+  if (mode === 'online') await connectOnline();
+  return info;
+}
+async function clearCaCert() {
+  const cfg = readCfg(); delete cfg.caCert; writeCfg(cfg);
+  if (mode === 'online') await connectOnline();
+}
+function tlsInfo() {
+  const c = getConfig();
+  if (!c.caCert) return { verified: false };
+  try { const i = parseCaCert(c.caCert); return { verified: true, subject: i.subject, validTo: i.validTo }; }
+  catch (e) { return { verified: true, error: e.message }; }
+}
+
 function state() {
   let lastBackup = null;
   try { lastBackup = fs.statSync(backupFile()).mtime.toISOString(); } catch (_) { }
-  return { configured: isConfigured(), mode, user, backupDir: backupDir(), lastBackup, projectRef: getConfig().ref };
+  return { configured: isConfigured(), mode, user, backupDir: backupDir(), lastBackup, projectRef: getConfig().ref, tls: tlsInfo() };
 }
 
 async function testConnection(conf) {
   const c = buildConfig(conf);
-  // 1) DB 접속
-  const d = openPg(c.dbUri);
+  // 1) DB 접속 (이미 등록한 인증서가 있으면 같이 확인)
+  const d = openPg(c.dbUri, { ca: getConfig().caCert });
   try { await d.query('SELECT 1 AS ok FROM company_info WHERE id=1'); }
   catch (e) {
     await d.close();
@@ -183,6 +231,7 @@ async function testConnection(conf) {
     if (/password authentication failed/i.test(m)) throw new Error('앱 DB 비밀번호가 맞지 않습니다. (설정 SQL에 넣은 비밀번호)');
     if (/company_info.*does not exist|relation .* does not exist/i.test(m)) throw new Error('설정 SQL(setup.sql)을 아직 실행하지 않았습니다.');
     if (/Tenant or user not found/i.test(m)) throw new Error('app_desktop 계정을 찾지 못했습니다. 설정 SQL을 실행했는지 확인하세요.');
+    if (isCertError(e)) throw new Error(CERT_MSG);
     throw new Error('DB 접속 실패: ' + m);
   }
   await d.close();
@@ -222,6 +271,28 @@ async function removeObjects(paths) {
   if (error) throw new Error('사진 삭제 실패: ' + error.message);
 }
 
+// ---------- 실시간 변경 알림 (Supabase Realtime) ----------
+// 다른 컴퓨터나 휴대폰이 데이터를 바꾸면 Supabase가 알려 줍니다. onChange(table)를 부릅니다.
+let rtChannel = null;
+const RT_TABLES = ['expenses', 'expense_drafts', 'purchase_orders', 'payment_log', 'customers', 'catalog', 'stock_moves', 'company_info'];
+async function startRealtime(onChange) {
+  await stopRealtime();
+  if (mode !== 'online') return;
+  try {
+    const c = client();
+    const { data } = await c.auth.getSession();
+    if (data && data.session) c.realtime.setAuth(data.session.access_token);
+    let ch = c.channel('gb-db-changes');
+    for (const t of RT_TABLES) ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, (p) => onChange(p.table || t));
+    rtChannel = ch.subscribe();
+  } catch (e) { console.log('realtime:', e.message); }
+}
+async function stopRealtime() {
+  if (!rtChannel) return;
+  try { await client().removeChannel(rtChannel); } catch (_) { }
+  rtChannel = null;
+}
+
 // ---------- 서버 함수 (Edge Function) ----------
 // 로그인한 사용자 토큰으로 부릅니다. 함수가 돌려준 { ok, error, ... }를 그대로 돌려줍니다.
 async function invokeFunction(name, body) {
@@ -239,7 +310,8 @@ async function invokeFunction(name, body) {
 }
 
 module.exports = {
-  invokeFunction,
+  setCaCert, clearCaCert, parseCaCert, CERT_MSG, isCertError,
+  invokeFunction, startRealtime, stopRealtime,
   getDb: () => db, getMode: () => mode, getUser: () => user, state, resume, login, logout, goOffline,
   connectOnline, testConnection, buildConfig, saveConfig, isConfigured, getConfig, exportConfigObject, importConfigObject,
   backupDir, backupFile, setBackupDir, defaultBackupDir,

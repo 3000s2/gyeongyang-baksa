@@ -1,0 +1,49 @@
+# Supabase 무료 플랜 일시 정지 방지
+# Supabase 무료 플랜은 1주일 동안 DB 활동이 적으면 프로젝트를 일시 정지합니다.
+# 이 작업이 하루 한 번 DB 함수 keep_alive()를 불러서 가볍게 읽습니다. (GitHub Actions: 공개 저장소는 무료)
+#
+# 처음 한 번 설정: GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret
+#   SUPABASE_URL              = https://<프로젝트ID>.supabase.co
+#   SUPABASE_PUBLISHABLE_KEY  = sb_publishable_...   (secret 키는 넣지 마세요)
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: '37 13 * * *'   # 매일 UTC 13:37 (토론토 오전 8:37, 여름에는 9:37)
+  workflow_dispatch: {}     # Actions 화면에서 직접 실행해 볼 수 있습니다.
+
+permissions:
+  contents: read
+  actions: write            # 아래 '다시 켜기' 단계에 필요합니다.
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Supabase DB에 가벼운 요청 보내기
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            echo "::error::저장소 Secrets에 SUPABASE_URL과 SUPABASE_PUBLISHABLE_KEY를 넣어 주세요."
+            exit 1
+          fi
+          for i in 1 2 3; do
+            code=$(curl -sS -o /tmp/r.txt -w '%{http_code}' -X POST "${SUPABASE_URL%/}/rest/v1/rpc/keep_alive" \
+              -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}' || echo 000)
+            if [ "$code" = "200" ]; then echo "Supabase 응답: $(cat /tmp/r.txt)"; exit 0; fi
+            echo "시도 $i 실패: HTTP $code $(cat /tmp/r.txt 2>/dev/null)"
+            sleep 30
+          done
+          echo "::error::Supabase에 접속하지 못했습니다. 프로젝트가 이미 일시 정지되었다면 대시보드에서 Restore를 누르세요. 404면 최신 setup.sql을 실행했는지 확인하세요."
+          exit 1
+
+      # 공개 저장소에서는 60일 동안 저장소 활동이 없으면 예약 작업이 자동으로 꺼집니다.
+      # 실행할 때마다 이 작업을 다시 켜서 꺼지지 않게 합니다.
+      - name: 이 예약 작업이 꺼지지 않게 다시 켜기
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable" || true

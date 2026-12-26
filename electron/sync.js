@@ -6,10 +6,10 @@ const path = require('path');
 
 // 외래 키 순서대로 (부모 테이블 먼저)
 const TABLES = ['company_info', 'settings', 'id_counters', 'material_db', 'materials', 'customers', 'catalog',
-  'purchase_orders', 'po_items', 'payment_log', 'expenses', 'expense_items', 'expense_drafts'];
+  'purchase_orders', 'po_items', 'payment_log', 'expenses', 'expense_items', 'expense_drafts', 'stock_moves', 'audit_log'];
 // id가 자동 번호(identity)인 테이블
 const IDENTITY_TABLES = ['material_db', 'materials', 'customers', 'catalog', 'purchase_orders', 'po_items',
-  'payment_log', 'expenses', 'expense_items', 'expense_drafts'];
+  'payment_log', 'expenses', 'expense_items', 'expense_drafts', 'stock_moves'];
 // 주요 데이터 테이블 (이 테이블들이 모두 비어 있어야 가져오기를 허용합니다)
 const DATA_TABLES = ['customers', 'catalog', 'materials', 'purchase_orders', 'expenses'];
 
@@ -123,7 +123,7 @@ async function importFromSqlite(db, oldFile, opts = {}) {
     await db.tx(async (t) => {
       for (const table of TABLES) {
         if (!oldTables.has(table)) continue;
-        if (table === 'expense_drafts') continue; // 확인 대기 영수증은 옮기지 않습니다. (이전 전에 처리해 주세요)
+        if (table === 'expense_drafts' || table === 'audit_log') continue; // 확인 대기 영수증과 변경 기록은 옮기지 않습니다.
         const newCols = new Set((await tableColumns(t, table)).map(c => c.name));
         const oldCols = old.prepare(`PRAGMA table_info("${table}")`).all().map(c => c.name);
         const cols = oldCols.filter(c => newCols.has(c) && c !== 'created_at');
@@ -139,6 +139,7 @@ async function importFromSqlite(db, oldFile, opts = {}) {
         }
         result.tables[table] = rows.length;
       }
+      await t.query('SELECT backfill_customer_names() AS r'); // 예전 DB에 같은 이름이 있으면 A, B, C를 붙입니다.
       // 자동 번호를 가져온 데이터의 가장 큰 id 다음으로 맞춥니다.
       for (const table of IDENTITY_TABLES) {
         await t.query(`SELECT setval(pg_get_serial_sequence('${table}','id'), COALESCE((SELECT MAX(id) FROM ${table}),0)+1, false)`);

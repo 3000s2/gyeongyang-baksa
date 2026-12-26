@@ -1,36 +1,33 @@
 {
   "name": "gyeongyang-baksa",
-  "version": "5.3.0",
+  "version": "6.1.0",
   "description": "나만의 경영박사 — Business Management App",
   "author": "3000s2",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node scripts/run-tests.js",
-    "rebuild": "electron-rebuild -f -w better-sqlite3",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
     "build:linux": "electron-builder --linux",
     "dist": "electron-builder --win --publish always",
-    "postinstall": "electron-builder install-app-deps",
     "version:patch": "node scripts/bump-version.js patch",
     "version:minor": "node scripts/bump-version.js minor",
     "test:node": "node scripts/run-tests.js --node"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
-    "better-sqlite3": "^11.0.0",
+    "better-sqlite3": "^13.2.0",
     "chart.js": "^4.6.3",
-    "electron-updater": "^6.3.9",
+    "electron-updater": "^6.8.11",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
-    "ws": "^8.23.2",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
-    "electron": "^28.0.0",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.gyeongyangbaksa.app",
@@ -50,7 +47,8 @@
       "!ISSUES.md",
       "!CLAUDE.md",
       "!supabase/**",
-      "!docs/**"
+      "!docs/**",
+      "!.github/**"
     ],
     "publish": {
       "provider": "github",
@@ -72,6 +70,17 @@
     "linux": {
       "target": "AppImage",
       "icon": "src/icon.png"
-    }
+    },
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "asarUnpack": [
+      "node_modules/better-sqlite3/prebuilds/**"
+    ]
+  },
+  "overrides": {
+    "semver": "^7.8.6"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

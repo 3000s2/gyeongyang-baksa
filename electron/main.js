@@ -9,6 +9,7 @@ const sync = require('./sync');
 const svc = require('./po-service');
 const rai = require('./receipt-ai');
 const imgu = require('./image-util');
+const { checkSql } = require('./sql-guard');
 
 let win;
 const userDataDir = app.getPath('userData');
@@ -36,6 +37,7 @@ function needOnline() {
 const svcCall = async fn => { try { return await fn(); } catch (err) { return { ok: false, error: friendlyError(err) }; } };
 function friendlyError(err) {
   const m = String((err && err.message) || err);
+  if (cloud.isCertError(err) && !/인증서/.test(m)) return cloud.CERT_MSG;
   if (cloud.isNetworkError(err) || /Connection terminated|connect ETIMEDOUT|ECONNRESET/i.test(m)) return '인터넷 연결이 끊겼거나 Supabase에 접속할 수 없습니다. 연결을 확인한 뒤 다시 시도하세요.\n(' + m + ')';
   return m;
 }
@@ -45,8 +47,21 @@ app.whenReady().then(async () => {
     width: 1400, height: 900,
     title: '나만의 경영박사',
     icon: path.join(__dirname, '../src/icon.ico'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false }
   });
+  // 보안: 앱 창은 앱 파일만 보여 줍니다. 다른 주소로 이동하거나 새 창을 여는 것을 막고,
+  // 허용한 사이트(Google 지도, GitHub)의 https 주소만 기본 브라우저로 엽니다.
+  const APP_PAGE = require('url').pathToFileURL(path.join(__dirname, '../src/index.html')).href;
+  const openOutside = (url) => {
+    try {
+      const u = new URL(url);
+      if (u.protocol === 'https:' && ['www.google.com', 'google.com', 'github.com'].includes(u.hostname)) shell.openExternal(u.href);
+    } catch (_) { }
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (url.split('#')[0] !== APP_PAGE) { e.preventDefault(); openOutside(url); } });
+  win.webContents.on('will-attach-webview', e => e.preventDefault());
+  win.webContents.session.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'clipboard-sanitized-write'));
   win.loadFile(path.join(__dirname, '../src/index.html'));
   // Windows에서 파일 선택 창 같은 대화상자가 닫힌 뒤 입력칸에 글자가 안 들어가는 문제를 막기 위해,
   // 창이 다시 활성화될 때마다 화면(webContents)에 키보드 포커스를 돌려줍니다.
@@ -63,7 +78,7 @@ app.whenReady().then(async () => {
   // ---- Menu Bar ----
   const menuTemplate = [
     {
-      label: '파일 (File)',
+      label: '파일',
       submenu: [
         { label: '💾 지금 백업', click: () => { win.webContents.send('menu-action', 'backup'); } },
         { label: '🗂 백업 · 연결 설정', click: () => { win.webContents.send('menu-action', 'settings'); } },
@@ -73,7 +88,7 @@ app.whenReady().then(async () => {
       ]
     },
     {
-      label: '편집 (Edit)',
+      label: '편집',
       submenu: [
         { label: '실행 취소', accelerator: 'CmdOrCtrl+Z', role: 'undo' },
         { label: '다시 실행', accelerator: 'CmdOrCtrl+Shift+Z', role: 'redo' },
@@ -85,7 +100,7 @@ app.whenReady().then(async () => {
       ]
     },
     {
-      label: '도움말 (Help)',
+      label: '도움말',
       submenu: [
         { label: '🔄 업데이트 확인', click: () => checkForUpdates(true) },
         {
@@ -94,11 +109,11 @@ app.whenReady().then(async () => {
         },
         { type: 'separator' },
         {
-          label: '📞 Contact Us',
+          label: '📞 문의하기',
           click: () => {
             dialog.showMessageBox(win, {
               type: 'info',
-              title: 'Contact Us',
+              title: '문의하기',
               message: '나만의 경영박사 — 고객 지원',
               detail: [
                 '이메일: your-email@example.com',
@@ -114,11 +129,11 @@ app.whenReady().then(async () => {
         },
         { type: 'separator' },
         {
-          label: 'ℹ️ About',
+          label: 'ℹ️ 프로그램 정보',
           click: () => {
             dialog.showMessageBox(win, {
               type: 'info',
-              title: 'About',
+              title: '프로그램 정보',
               message: `나만의 경영박사 v${app.getVersion()}`,
               detail: '중소기업 맞춤 경영 관리 솔루션\n© 2026 All rights reserved.',
               buttons: ['확인']
@@ -170,12 +185,13 @@ app.whenReady().then(async () => {
 // 화면의 SQL 실행 (app.js). 로그인 전이거나 오프라인이면 오류를 돌려줍니다.
 // ============================================================
 ipcMain.handle('db-query', async (e, sql, p = []) => {
-  try { return { ok: true, data: await needDb().query(sql, p) }; }
+  try { checkSql(sql, 'query'); return { ok: true, data: await needDb().query(sql, p) }; }
   catch (err) { return { ok: false, error: friendlyError(err), data: [] }; }
 });
 
 ipcMain.handle('db-run', async (e, sql, p = []) => {
   try {
+    checkSql(sql, 'run');
     const r = await needDb().run(sql, p);
     return { ok: true, changes: r.changes, rows: r.rows };
   } catch (err) { return { ok: false, error: friendlyError(err) }; }
@@ -186,10 +202,12 @@ ipcMain.handle('po-save', (e, data) => svcCall(() => svc.savePO(needDb(), data))
 ipcMain.handle('po-delete', (e, id) => svcCall(() => svc.deletePO(needDb(), id)));
 ipcMain.handle('payment-add', (e, poId, amount, date, note) => svcCall(() => svc.addPayment(needDb(), poId, amount, date, note)));
 ipcMain.handle('payment-delete', (e, poId, logId) => svcCall(() => svc.deletePayment(needDb(), poId, logId)));
-ipcMain.handle('customer-peek-id', (e, type) => svcCall(async () => ({ ok: true, custId: await svc.peekCustId(needDb(), type) })));
+ipcMain.handle('payment-multi', (e, poIds, amount, date, note) => svcCall(() => svc.payOrders(needDb(), poIds, amount, date, note)));
 ipcMain.handle('customer-add', (e, data) => svcCall(() => svc.addCustomer(needDb(), data)));
+ipcMain.handle('customer-update', (e, data) => svcCall(() => svc.updateCustomer(needDb(), data)));
 ipcMain.handle('expense-save', (e, data) => svcCall(() => svc.saveExpense(needDb(), data)));
-ipcMain.handle('material-adjust', (e, id, type, qty) => svcCall(() => svc.adjustMaterial(needDb(), id, type, qty)));
+ipcMain.handle('stock-add', (e, catalogId, kind, qty, note) => svcCall(() => svc.addStock(needDb(), catalogId, kind, qty, note)));
+ipcMain.handle('stock-delete', (e, moveId) => svcCall(() => svc.deleteStockMove(needDb(), moveId)));
 
 
 // ============================================================
@@ -234,6 +252,7 @@ async function stitchImages(files) {
   const layout = imgu.stitchLayout(imgs.map(im => im.getSize()));
   const parts = imgs.map((im, k) => ({ src: im.resize({ width: layout.width, height: layout.rects[k].height, quality: 'best' }).toDataURL(), y: layout.rects[k].y, h: layout.rects[k].height }));
   const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
+  w.webContents.on('will-navigate', e => e.preventDefault());
   try {
     await w.loadURL('about:blank');
     const dataUrl = await w.webContents.executeJavaScript(`(async () => {
@@ -417,8 +436,8 @@ ipcMain.handle('ai-draft-save', (e, id, d) => svcCall(async () => {
   const items = (Array.isArray(d.items) ? d.items : [])
     .map(i => ({ description: String(i.description || '').trim().slice(0, 200), qty: Number(i.qty) || 1, unit_price: Number(i.unitPrice) || 0, amount: Math.round((Number(i.amount) || 0) * 100) / 100, taxable: 0, hst: 0 }))
     .filter(i => i.description || i.amount);
-  const r = await needOnline().one('SELECT save_receipt_draft(?,?,?,?,?,?,?,CAST(? AS JSONB)) AS expense_id',
-    [id, String(d.name || '').trim(), d.date || '', Math.round((Number(d.amount) || 0) * 100) / 100, Number(d.hstRate) || 0, tax, d.note || '', JSON.stringify(items)]);
+  const r = await needOnline().one('SELECT save_receipt_draft(?,?,?,?,?,?,?,CAST(? AS JSONB),?) AS expense_id',
+    [id, String(d.name || '').trim(), d.date || '', Math.round((Number(d.amount) || 0) * 100) / 100, Number(d.hstRate) || 0, tax, d.note || '', JSON.stringify(items), String(d.category || '')]);
   return { ok: true, expenseId: Number(r.expense_id) };
 }));
 
@@ -452,7 +471,7 @@ ipcMain.handle('ai-drafts-cancel-all', () => svcCall(async () => {
 ipcMain.handle('ai-draft-open', async (e, id) => {
   try {
     const dr = await needDb().one('SELECT file_rel FROM expense_drafts WHERE id=?', [id]);
-    if (!dr) return { ok: false, error: 'Not found' };
+    if (!dr) return { ok: false, error: '영수증을 찾지 못했습니다. (다른 곳에서 이미 처리했을 수 있습니다)' };
     const err = await shell.openPath(await localReceipt(dr.file_rel));
     return err ? { ok: false, error: err } : { ok: true };
   } catch (err) { return { ok: false, error: friendlyError(err) }; }
@@ -460,7 +479,8 @@ ipcMain.handle('ai-draft-open', async (e, id) => {
 
 // HTML을 숨겨진 창에서 그린 뒤 Letter 용지 PDF로 만듭니다. (인보이스)
 async function renderHtmlToPdf(htmlContent) {
-  const pdfWin = new BrowserWindow({ show: false, width: 800, height: 1100 });
+  // 인보이스 HTML에는 스크립트가 필요 없으므로 꺼 둡니다. (고객 이름 등에 섞인 코드가 실행되지 않게)
+  const pdfWin = new BrowserWindow({ show: false, width: 800, height: 1100, webPreferences: { javascript: false, sandbox: true, contextIsolation: true } });
   const tmpHtml = path.join(app.getPath('temp'), `doc_${Date.now()}.html`);
   fs.writeFileSync(tmpHtml, htmlContent, 'utf8');
   try {
@@ -495,67 +515,54 @@ ipcMain.handle('generate-invoice-pdf', async (e, htmlContent) => {
 
 // IPC: Export Tax Report to XLSX
 ipcMain.handle('export-tax-xlsx', async (e, data) => {
-  const r = await dialog.showSaveDialog({ title: 'Export Tax Report', defaultPath: `Tax_Report_${data.year}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
+  const r = await dialog.showSaveDialog({ title: '회계사용 엑셀 저장', defaultPath: `Tax_Report_${data.year}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
   if (r.canceled) return { ok: false };
   try {
     const wb = XLSX.utils.book_new();
 
-    // Sheet 1: Annual Summary
-    const sumRows = [
-      ['Tax Report — ' + data.year, '', '', ''],
-      ['', '', '', ''],
-      ['REVENUE (Before Tax)', '', '', ''],
-      ['', 'CASH', 'E-Transfer', 'Total'],
-      ['Subtotal', data.rev.cashSub, data.rev.etSub, data.rev.totalSub],
-      ['GST', data.rev.cashGST, data.rev.etGST, data.rev.totalGST],
-      ['PST', data.rev.cashPST, data.rev.etPST, data.rev.totalPST],
-      ['HST', data.rev.cashHST, data.rev.etHST, data.rev.totalHST],
-      ['Total Tax', data.rev.cashTax, data.rev.etTax, data.rev.totalTax],
-      ['Revenue (After Tax)', data.rev.cashTotal, data.rev.etTotal, data.rev.grandTotal],
-      ['', '', '', ''],
-      ['EXPENSES (Before Tax)', '', '', ''],
-      ['', '', '', 'Total'],
-      ['Subtotal', '', '', data.exp.totalSub],
-      ['GST', '', '', data.exp.totalGST],
-      ['PST', '', '', data.exp.totalPST],
-      ['HST', '', '', data.exp.totalHST],
-      ['Total Tax', '', '', data.exp.totalTax],
-      ['Expenses (After Tax)', '', '', data.exp.grandTotal],
-      ['', '', '', ''],
-      ['NET INCOME', '', '', ''],
-      ['Revenue (After Tax) − Expenses (After Tax)', '', '', data.netIncome],
-      ['', '', '', ''],
-      ['TAX BALANCE', '', '', ''],
-      ['HST Collected − HST Paid', '', '', data.taxBalance || (data.rev.totalHST - data.exp.totalHST)],
-      ['', '', '', data.taxBalance >= 0 ? 'CRA에 납부' : 'CRA에서 환급'],
-    ];
-    const ws1 = XLSX.utils.aoa_to_sheet(sumRows);
-    ws1['!cols'] = [{ wch: 38 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
-    XLSX.utils.book_append_sheet(wb, ws1, 'Annual Summary');
+    // 회계사가 검토할 자료입니다. 매출과 지출은 HST를 뺀 금액이고, HST는 따로 적습니다.
+    // 공제나 납부액은 계산하지 않습니다. 합계는 엑셀 수식이라서 회계사가 고친 숫자가 바로 반영됩니다.
+    const money = v => ({ t: 'n', v: Math.round((Number(v) || 0) * 100) / 100, z: '#,##0.00' });
+    const calc = (f, v) => ({ t: 'n', f, v: Math.round((Number(v) || 0) * 100) / 100, z: '#,##0.00' });
+    const count = (f, v) => ({ t: 'n', f, v: Number(v) || 0 });
+    const col = i => String.fromCharCode(65 + i);
+    const addSheet = (name, rows, widths) => {
+      const ws = XLSX.utils.aoa_to_sheet(rows);
+      ws['!cols'] = widths.map(wch => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, ws, name);
+    };
+    const { year, rev, exp } = data;
 
-    // Sheet 2: HST Breakdown
-    const hstRows = [['HST Breakdown — ' + data.year], [''], ['Rate', 'GST %', 'PST %', 'HST %', 'Revenue Tax', 'Expense Tax']];
-    for (const r of data.hstBreakdown) hstRows.push([r.label, r.gstRate, r.pstRate, r.hstRate, r.revTax, r.expTax]);
-    const ws2 = XLSX.utils.aoa_to_sheet(hstRows);
-    ws2['!cols'] = [{ wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 16 }];
-    XLSX.utils.book_append_sheet(wb, ws2, 'HST Breakdown');
+    addSheet('Summary', [
+      [`Sales and Expenses ${year} (CAD)`], [],
+      ['', 'Before HST', 'HST', 'Total', 'Count'],
+      ['Sales', money(rev.sub), money(rev.hst), calc('B4+C4', rev.sub + rev.hst), rev.cnt],
+      ['Expenses', money(exp.sub), money(exp.hst), calc('B5+C5', exp.sub + exp.hst), exp.cnt],
+      ['Sales minus expenses (before HST)', calc('B4-B5', data.net)], [],
+      ['HST collected on sales', calc('C4', rev.hst)],
+      ['HST paid on expenses', calc('C5', exp.hst)], [],
+      ['Amounts are totals of recorded orders and expenses. No deduction limits or HST return amounts are calculated.'],
+    ], [36, 16, 14, 16, 10]);
 
-    // Sheet 3: Monthly Summary
-    const moHead = ['Month', 'Rev (CASH)', 'Rev (E-Transfer)', 'Rev Subtotal', 'Rev GST', 'Rev PST', 'Rev HST', 'Rev Total', 'Orders', 'Exp Subtotal', 'Exp GST', 'Exp PST', 'Exp HST', 'Exp Total', 'Exp Count', 'Net Income'];
-    const moRows = [['Monthly Summary — ' + data.year], [''], moHead];
-    for (const m of data.monthly) moRows.push([m.month, m.revCash, m.revET, m.revSub, m.revGST, m.revPST, m.revHST, m.revTotal, m.orders, m.expSub, m.expGST, m.expPST, m.expHST, m.expTotal, m.expCnt, m.net]);
-    moRows.push(['TOTAL', data.moTotal.revCash, data.moTotal.revET, data.moTotal.revSub, data.moTotal.revGST, data.moTotal.revPST, data.moTotal.revHST, data.moTotal.revTotal, data.moTotal.orders, data.moTotal.expSub, data.moTotal.expGST, data.moTotal.expPST, data.moTotal.expHST, data.moTotal.expTotal, data.moTotal.expCnt, data.moTotal.net]);
-    const ws3 = XLSX.utils.aoa_to_sheet(moRows);
-    ws3['!cols'] = moHead.map(() => ({ wch: 16 }));
-    XLSX.utils.book_append_sheet(wb, ws3, 'Monthly Detail');
+    // 줄마다 [이름, 세전, HST, 합계, 건수]인 표 + 합계 줄
+    const taxTable = (title, head, list, tot) => {
+      const rows = [[title], [], [head, 'Before HST', 'HST', 'Total', 'Count']];
+      list.forEach((x, i) => rows.push([x.label, money(x.sub), money(x.hst), calc(`B${i + 4}+C${i + 4}`, x.sub + x.hst), x.cnt]));
+      const last = list.length + 3;
+      if (list.length) rows.push(['TOTAL', calc(`SUM(B4:B${last})`, tot.sub), calc(`SUM(C4:C${last})`, tot.hst), calc(`SUM(D4:D${last})`, tot.sub + tot.hst), count(`SUM(E4:E${last})`, tot.cnt)]);
+      return rows;
+    };
+    addSheet('Expenses by Category', taxTable(`Expenses by Category (T2125 lines) ${year}`, 'Category', data.expCats.map(c => ({ ...c, label: c.cat })), exp), [44, 16, 14, 16, 10]);
+    addSheet('Sales by Payment', taxTable(`Sales by Payment Method ${year}`, 'Method', data.methods.map(m => ({ ...m, label: m.name })), rev), [24, 16, 14, 16, 10]);
 
-    // Sheet 4: Expense by Category
-    const catRows = [['Expense by Category (T2125) — ' + data.year], [''], ['Category', 'Subtotal', 'GST', 'PST', 'HST', 'Total (incl. Tax)', 'Count']];
-    for (const c of data.expCats) catRows.push([c.cat, c.sub, c.gst, c.pst, c.hst, c.total, c.cnt]);
-    catRows.push(['TOTAL', data.exp.totalSub, data.exp.totalGST, data.exp.totalPST, data.exp.totalHST, data.exp.grandTotal, data.exp.totalCnt]);
-    const ws4 = XLSX.utils.aoa_to_sheet(catRows);
-    ws4['!cols'] = [{ wch: 30 }, { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 8 }];
-    XLSX.utils.book_append_sheet(wb, ws4, 'Expense by Category');
+    const moRows = [[`Monthly ${year}`], [], ['Month', 'Orders', 'Sales (before HST)', 'HST collected', 'Expense count', 'Expenses (before HST)', 'HST paid', 'Sales minus expenses']];
+    data.monthly.forEach((m, i) => moRows.push([m.month, m.orders, money(m.rev), money(m.revHST), m.expCnt, money(m.exp), money(m.expHST), calc(`C${i + 4}-F${i + 4}`, m.net)]));
+    const moTot = [rev.cnt, rev.sub, rev.hst, exp.cnt, exp.sub, exp.hst, data.net];
+    moRows.push(['TOTAL', ...moTot.map((v, i) => ((i === 0 || i === 3) ? count : calc)(`SUM(${col(i + 1)}4:${col(i + 1)}15)`, v))]);
+    addSheet('Monthly', moRows, [10, 10, 20, 16, 14, 22, 14, 22]);
+
+    addSheet('Expense List', [[`Expense List ${year}`], [], ['Date', 'Expense', 'T2125 category', 'Before HST', 'HST', 'Total', 'Note'],
+      ...data.expList.map((e, i) => [e.date, e.name, e.cat, money(e.sub), money(e.hst), calc(`D${i + 4}+E${i + 4}`, e.total), e.note])], [12, 28, 40, 14, 12, 14, 34]);
 
     XLSX.writeFile(wb, r.filePath);
     await shell.openPath(r.filePath);
@@ -572,7 +579,7 @@ async function gmapKey() {
 ipcMain.handle('gmap-geocode', async (e, address) => {
   let key = '';
   try { key = await gmapKey(); } catch (_) { }
-  if (!key) return { ok: false, error: 'No Google Maps API key' };
+  if (!key) return { ok: false, error: 'Google 지도 API 키가 없습니다. 회사 정보 화면에서 입력하세요.' };
   return new Promise((resolve) => {
     const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${encodeURIComponent(key)}`;
     const request = net.request(url);
@@ -599,7 +606,7 @@ ipcMain.handle('gmap-geocode', async (e, address) => {
 ipcMain.handle('gmap-directions', async (e, origin, destination, waypoints) => {
   let key = '';
   try { key = await gmapKey(); } catch (_) { }
-  if (!key) return { ok: false, error: 'No Google Maps API key' };
+  if (!key) return { ok: false, error: 'Google 지도 API 키가 없습니다. 회사 정보 화면에서 입력하세요.' };
   return new Promise((resolve) => {
     let url = `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&key=${encodeURIComponent(key)}`;
     if (waypoints && waypoints.length > 0) {
@@ -694,6 +701,28 @@ ipcMain.handle('get-app-version', () => {
 });
 
 // ============================================================
+// 실시간 반영: 다른 기기의 변경을 화면에 알립니다. (이 컴퓨터가 방금 저장한 것의 알림은 무시)
+// ============================================================
+let lastLocalWrite = 0;
+const rtPending = new Set();
+let rtTimer = null;
+function onRemoteChange(table) {
+  if (Date.now() - lastLocalWrite < 3000) return;
+  rtPending.add(table);
+  clearTimeout(rtTimer);
+  rtTimer = setTimeout(() => {
+    const tables = [...rtPending]; rtPending.clear();
+    if (win && !win.isDestroyed()) win.webContents.send('data-changed', { tables });
+  }, 1200);
+}
+// 온라인이 되면(로그인, 자동 로그인, 다시 연결) 실시간 알림을 켭니다.
+function afterOnline() {
+  const d = cloud.getDb();
+  if (d) d.onWrite = () => { lastLocalWrite = Date.now(); };
+  cloud.startRealtime(onRemoteChange).catch(() => { });
+}
+
+// ============================================================
 // Supabase 연결 · 로그인 · 오프라인
 // ============================================================
 ipcMain.handle('app-state', async () => {
@@ -701,7 +730,7 @@ ipcMain.handle('app-state', async () => {
   if (cloud.getMode() === 'none' && !resumedOnce) {
     resumedOnce = true;
     const s = await cloud.resume();
-    if (s.mode === 'online') backupNow('login').catch(() => { });
+    if (s.mode === 'online') { afterOnline(); backupNow('login').then(autoCleanupReceipts).catch(() => { }); }
     return s;
   }
   return cloud.state();
@@ -719,6 +748,22 @@ ipcMain.handle('cloud-save-config', async (e, conf) => {
     cloud.saveConfig(c);
     return { ok: true, ...cloud.state() };
   } catch (err) { return { ok: false, error: friendlyError(err) }; }
+});
+// DB 서버 인증서(CA) 등록 / 해제
+ipcMain.handle('cloud-ca-choose', async () => {
+  try {
+    const r = await dialog.showOpenDialog(win, { title: 'Supabase 인증서 파일 선택 (prod-ca-....crt)', defaultPath: app.getPath('downloads'), filters: [{ name: '인증서', extensions: ['crt', 'pem', 'cer'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths.length) return { ok: false };
+    const st = fs.statSync(r.filePaths[0]);
+    if (st.size > 64 * 1024) throw new Error('인증서 파일이 너무 큽니다.');
+    const info = await cloud.setCaCert(fs.readFileSync(r.filePaths[0], 'utf8'));
+    if (cloud.getMode() === 'online') afterOnline();
+    return { ok: true, ...info, ...cloud.state() };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('cloud-ca-clear', async () => {
+  try { await cloud.clearCaCert(); if (cloud.getMode() === 'online') afterOnline(); return { ok: true, ...cloud.state() }; }
+  catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 // 직원 컴퓨터용 연결 파일 만들기 / 불러오기
 ipcMain.handle('cloud-export-config', async () => {
@@ -743,7 +788,7 @@ ipcMain.handle('cloud-import-config', async () => {
 
 ipcMain.handle('cloud-login', async (e, email, password) => {
   const r = await cloud.login(email, password);
-  if (r.ok) backupNow('login').catch(() => { });
+  if (r.ok) { afterOnline(); backupNow('login').then(autoCleanupReceipts).catch(() => { }); }
   return r;
 });
 ipcMain.handle('cloud-logout', async () => {
@@ -757,7 +802,7 @@ ipcMain.handle('cloud-offline', async () => {
 ipcMain.handle('cloud-reconnect', async () => {
   resumedOnce = true;
   const s = await cloud.resume();
-  if (s.mode === 'online') backupNow('login').catch(() => { });
+  if (s.mode === 'online') { afterOnline(); backupNow('login').then(autoCleanupReceipts).catch(() => { }); }
   return s;
 });
 
@@ -828,6 +873,74 @@ ipcMain.handle('backup-open-dir', async () => {
   return err ? { ok: false, error: err } : { ok: true };
 });
 
+// ---------- 지운 항목 되돌리기 / 완전 삭제 (변경 기록 화면) ----------
+// DB 함수 restore_deleted / purge_deleted가 처리합니다. (supabase/setup.sql)
+const dbFnError = (err, fn) => /does not exist/.test(String(err && err.message)) && String(err.message).includes(fn)
+  ? 'Supabase SQL Editor에서 최신 setup.sql을 한 번 더 실행해 주세요.' : friendlyError(err);
+ipcMain.handle('audit-restore', async (e, auditId) => {
+  try {
+    const db = needOnline();
+    const r = await db.tx(async (t) => {
+      const row = await t.one('SELECT restore_deleted(?) AS r', [Number(auditId)]);
+      const res = typeof row.r === 'string' ? JSON.parse(row.r) : row.r;
+      // 입금 기록만 되돌렸으면 주문의 입금 상태를 다시 계산합니다.
+      if (res.table === 'payment_log' && res.po_id) await svc.recalcPayment(t, Number(res.po_id));
+      return res;
+    });
+    return { ok: true, ...r };
+  } catch (err) { return { ok: false, error: dbFnError(err, 'restore_deleted') }; }
+});
+ipcMain.handle('audit-purge', async (e, auditId) => {
+  try {
+    const row = await needOnline().one('SELECT purge_deleted(?) AS r', [Number(auditId)]);
+    const res = typeof row.r === 'string' ? JSON.parse(row.r) : row.r;
+    // 지출이면 영수증 사진도 바로 지웁니다. (Supabase 저장소, 이 컴퓨터의 임시 사본과 백업 폴더 사본)
+    const photos = String(res.photos || '').split('|').filter(Boolean);
+    let photoError = '';
+    if (photos.length) {
+      try { await cloud.removeObjects(photos); } catch (err) { photoError = friendlyError(err); }
+      for (const p of photos) {
+        for (const f of [() => cachePath(p), () => backupPhotoPath(p)]) { try { fs.unlinkSync(f()); } catch (_) { } }
+      }
+    }
+    return { ok: true, table: res.table, id: res.id, photos: photos.length, photoError };
+  } catch (err) { return { ok: false, error: dbFnError(err, 'purge_deleted') }; }
+});
+
+// ---------- 쓰지 않는 영수증 사진 정리 ----------
+// 지운 Expense의 사진처럼 어디에도 연결되지 않은 사진을 Supabase 저장소에서 지웁니다.
+// 실수로 지운 것을 되살릴 수 있도록, 최근 30일 안에 올렸거나 지운 사진은 남겨 둡니다. (supabase/setup.sql의 orphan_receipts)
+// 컴퓨터의 백업 폴더에 받아 둔 사진은 지우지 않습니다.
+const ORPHAN_DAYS = 30;
+async function findOrphanReceipts() {
+  const rows = await needOnline().query('SELECT name, bytes FROM orphan_receipts(?)', [ORPHAN_DAYS]);
+  return { count: rows.length, bytes: rows.reduce((s, r) => s + (Number(r.bytes) || 0), 0), names: rows.map(r => r.name) };
+}
+async function cleanupOrphanReceipts() {
+  const o = await findOrphanReceipts();
+  let removed = 0;
+  for (let i = 0; i < o.names.length; i += 100) {
+    const part = o.names.slice(i, i + 100);
+    await cloud.removeObjects(part);
+    removed += part.length;
+  }
+  for (const n of o.names) { try { fs.unlinkSync(cachePath(n)); } catch (_) { } }
+  return { removed, bytes: o.bytes };
+}
+let lastAutoCleanup = 0;
+async function autoCleanupReceipts() {
+  if (Date.now() - lastAutoCleanup < 20 * 3600 * 1000) return;
+  lastAutoCleanup = Date.now();
+  try { await cleanupOrphanReceipts(); } catch (_) { /* setup.sql을 다시 실행하기 전이거나 네트워크 문제: 다음 로그인 때 다시 시도 */ }
+}
+ipcMain.handle('receipts-orphans', async () => {
+  try { const o = await findOrphanReceipts(); return { ok: true, count: o.count, bytes: o.bytes, days: ORPHAN_DAYS }; }
+  catch (err) { return { ok: false, error: /orphan_receipts/.test(String(err && err.message)) ? 'Supabase SQL Editor에서 최신 setup.sql을 한 번 더 실행해 주세요.' : friendlyError(err) }; }
+});
+ipcMain.handle('receipts-cleanup', async () => {
+  try { return { ok: true, ...(await cleanupOrphanReceipts()) }; } catch (err) { return { ok: false, error: friendlyError(err) }; }
+});
+
 // Supabase 사용량 (DB 크기, 사진 저장소). 무료 플랜 한도와 비교해서 보여 줍니다.
 const FREE_DB_BYTES = 500 * 1024 * 1024;
 const FREE_STORAGE_BYTES = 1024 * 1024 * 1024;
@@ -848,7 +961,7 @@ ipcMain.handle('cloud-usage', async () => {
 ipcMain.handle('db-info', () => svcCall(async () => {
   const db = needDb();
   const counts = {};
-  for (const [k, t] of [['catalog', 'catalog'], ['customers', 'customers'], ['orders', 'purchase_orders'], ['materials', 'materials'], ['expenses', 'expenses']]) {
+  for (const [k, t] of [['catalog', 'catalog'], ['customers', 'customers'], ['orders', 'purchase_orders'], ['expenses', 'expenses']]) {
     counts[k] = Number((await db.one(`SELECT COUNT(*) AS c FROM ${t}`)).c) || 0;
   }
   return { ok: true, counts, ...cloud.state() };

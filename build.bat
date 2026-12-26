@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   My Business Doctor v5.3 - Build
+echo   My Business Doctor v6.1 - Build
 echo ============================================
 echo.
 echo Building Windows installer...

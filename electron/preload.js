@@ -6,14 +6,18 @@ contextBridge.exposeInMainWorld('api', {
   deletePO: (id) => ipcRenderer.invoke('po-delete', id),
   addPayment: (poId, amount, date, note) => ipcRenderer.invoke('payment-add', poId, amount, date, note),
   deletePayment: (poId, logId) => ipcRenderer.invoke('payment-delete', poId, logId),
-  peekCustId: (type) => ipcRenderer.invoke('customer-peek-id', type),
+  payOrders: (poIds, amount, date, note) => ipcRenderer.invoke('payment-multi', poIds, amount, date, note),
   addCustomer: (data) => ipcRenderer.invoke('customer-add', data),
+  updateCustomer: (data) => ipcRenderer.invoke('customer-update', data),
   saveExpense: (data) => ipcRenderer.invoke('expense-save', data),
-  adjustMaterial: (id, type, qty) => ipcRenderer.invoke('material-adjust', id, type, qty),
+  addStock: (catalogId, kind, qty, note) => ipcRenderer.invoke('stock-add', catalogId, kind, qty, note),
+  deleteStockMove: (moveId) => ipcRenderer.invoke('stock-delete', moveId),
   // Supabase 연결 · 로그인
   appState: () => ipcRenderer.invoke('app-state'),
   cloudTest: (conf) => ipcRenderer.invoke('cloud-test', conf),
   cloudSaveConfig: (conf) => ipcRenderer.invoke('cloud-save-config', conf),
+  cloudCaChoose: () => ipcRenderer.invoke('cloud-ca-choose'),
+  cloudCaClear: () => ipcRenderer.invoke('cloud-ca-clear'),
   cloudExportConfig: () => ipcRenderer.invoke('cloud-export-config'),
   cloudImportConfig: () => ipcRenderer.invoke('cloud-import-config'),
   login: (email, password) => ipcRenderer.invoke('cloud-login', email, password),
@@ -28,6 +32,10 @@ contextBridge.exposeInMainWorld('api', {
   importOldDb: () => ipcRenderer.invoke('import-old-db'),
   getDBInfo: () => ipcRenderer.invoke('db-info'),
   cloudUsage: () => ipcRenderer.invoke('cloud-usage'),
+  receiptOrphans: () => ipcRenderer.invoke('receipts-orphans'),
+  auditRestore: (id) => ipcRenderer.invoke('audit-restore', id),
+  auditPurge: (id) => ipcRenderer.invoke('audit-purge', id),
+  receiptCleanup: () => ipcRenderer.invoke('receipts-cleanup'),
   // 영수증
   uploadReceipt: (expName, expDate) => ipcRenderer.invoke('upload-receipt', expName, expDate),
   openReceipt: (storagePath) => ipcRenderer.invoke('open-receipt', storagePath),
@@ -56,5 +64,6 @@ contextBridge.exposeInMainWorld('api', {
   updateOpenNotes: (version) => ipcRenderer.invoke('update-open-notes', version),
   onUpdateStatus: (callback) => ipcRenderer.on('update-status', (e, p) => callback(p)),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  onDataChanged: (callback) => ipcRenderer.on('data-changed', (e, p) => callback(p)),
   onMenuAction: (callback) => ipcRenderer.on('menu-action', (e, action) => callback(action))
 });

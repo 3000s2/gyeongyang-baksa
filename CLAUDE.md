@@ -33,11 +33,27 @@
   - `IFNULL`, `GROUP_CONCAT`, `INSERT OR ...`, `datetime()` 금지. `ROUND(x,2)`는 PostgreSQL에서 실수에 쓸 수 없습니다.
   - 테스트가 app.js의 모든 SQL을 두 DB에서 실제로 실행해 확인합니다.
 - 화면에서 저장은 `apiRun()`, 조회는 `apiQuery()`를 씁니다. (실패하면 알림이나 연결 끊김 안내를 보여 줍니다)
+- 금액 열은 `NUMERIC(12,2)`, 수량은 `NUMERIC(12,3)`, 단가는 `NUMERIC(12,4)`, 세율은 `NUMERIC(7,3)`을 씁니다. `DOUBLE PRECISION`은 위도와 경도에만 씁니다. (테스트가 확인)
+- 화면 문구는 한국어로 씁니다. DB에 저장하는 값(결제 상태 `Paid`, 결제 방법 `CASH`, `E-transfer`, `Cheque` 등)은 영어 그대로 두고 `payL()`, `methodL()`로 바꿔서 보여 줍니다. 인보이스 PDF와 세금 보고서 엑셀은 거래처와 회계사를 위해 영어로 둡니다.
+- 지출 항목은 `expenses.category`에 T2125 줄 번호로 저장합니다. 목록은 `src/app.js`와 `docs/core.js`의 `EXP_CATS`에 똑같이 들어 있습니다. (테스트가 같은지 확인)
+- 가게 이름 비교 규칙(`normName`, `sameShop`, `makeSuggester`)은 `src/app.js`와 `docs/core.js`의 `NAME MATCH` 블록에 똑같이 있고, DB에는 `norm_name`, `same_shop`, `suggest_category`로 같은 규칙이 있습니다. 하나를 고치면 셋 다 고칩니다. (테스트가 확인)
+- 입금(add_payment, delete_payment, pay_orders, recalc_payment), 새 주문(create_po), 거래처(add_customer, update_customer), 재고(add_stock, delete_stock_move, stock_sync_po), 배달 목록(delivery_orders, delivery_summary, unpaid_by_customer, order_form)은 `supabase/setup.sql`의 DB 함수가 처리합니다. 컴퓨터 앱(`electron/po-service.js`)과 휴대폰 앱(`docs/orders.js`)이 같은 함수를 부릅니다. 컴퓨터 앱의 주문 수정(savePO)만 JS의 calcTotals를 쓰며, create_po와 결과가 같은지 테스트가 확인합니다.
+- 지운 항목 되돌리기와 완전 삭제는 DB 함수 `restore_deleted`, `purge_deleted`가 변경 기록으로 처리합니다. 새 테이블을 되돌릴 수 있게 하려면 audit 트리거 목록과 두 함수에 함께 넣습니다.
+- 매출과 지출은 모든 화면에서 HST를 뺀 금액(`total-tax_hst`, `amount`)으로 보여 주고, HST는 '받은 HST'와 '낸 HST'로 따로 보여 줍니다. 앱은 공제액이나 납부액, 환급액을 계산하지 않습니다. (회계사가 계산. 테스트가 확인)
+- 거래처 화면에는 이름, 전화, 주소, 노트만 둡니다. `customers.name`은 화면용 이름(같은 이름이면 'A', 'B', 'C'가 붙음), `base_name`은 원래 이름이며 인보이스에는 `base_name`을 씁니다. 이름은 반드시 add_customer와 update_customer로 저장합니다.
+- 배달 목록(휴대폰)은 배달할 주문 전부를 배달 예정일 순서로 묶어 보여 줍니다. (`delivery_orders`의 'todo') 배달 완료를 누른 시각은 `delivered_at`에 남습니다.
+- 만들 수량은 현황의 '이번에 만들 것'에서만 계산해 보여 주고, 주문 입력 화면에는 재고 안내를 넣지 않습니다. (사용자 결정)
+- 휴대폰의 주문 수정은 DB 함수 update_po를 씁니다. 금액 규칙은 create_po, calcTotals와 같아야 합니다. (테스트가 확인)
+- 거래처 노트는 새 주문에서 거래처를 고를 때 알림으로 띄웁니다. 인보이스에는 넣지 않습니다.
+- 재고는 판매 제품(`catalog`)의 재고만 다룹니다. `stock_moves`의 합이 만들어 둔 수량이고, 배달 완료로 바뀌면 트리거가 재고에서 뺍니다. (0 아래로는 내려가지 않음) 예전 원재료 테이블(`materials`, `material_db`)은 화면에서 쓰지 않습니다.
+- 화면 디자인: IBM Plex Sans KR(앱 안에 포함), 색은 `src/style.css`와 `docs/index.html`의 `:root` 변수를 쓰고 이모지는 쓰지 않습니다. 금액은 `fC()`로 표시합니다. (예: $1,234.50, −$38.98)
+- 주문이 있는 거래처는 지우지 않고 숨깁니다(`customers.active = 0`). 새 주문의 거래처 검색은 `active=1`만 보여 줍니다.
 - Supabase의 secret 키(service_role)는 앱에 절대 넣지 않습니다. 컴퓨터 앱은 `app_desktop` DB 계정과 publishable 키 + 사용자 로그인만 씁니다.
 
 ## 확인
 
-- 수정 후 `npm test`를 실행하고 모두 통과해야 합니다. (`npm test`는 Electron의 Node로, `npm run test:node`는 일반 node로 실행합니다. better-sqlite3가 어느 쪽용으로 빌드되어 있는지에 따라 고릅니다. 테스트는 PGlite로 supabase/setup.sql을 실행해서 검사합니다.)
+- 수정 후 `npm test`를 실행하고 모두 통과해야 합니다. (`npm test`는 Electron의 Node로, `npm run test:node`는 일반 node로 실행합니다. better-sqlite3 13은 N-API 미리 빌드 파일을 쓰므로 둘 다 됩니다. 테스트는 PGlite로 supabase/setup.sql을 실행해서 검사합니다.)
+- Electron은 지원 중인 최신 주 버전(현재 45)을 유지합니다. 네이티브 모듈을 다시 빌드하지 않으므로(npmRebuild: false) N-API 미리 빌드 파일이 있는 라이브러리만 씁니다. 개발에는 Node.js 22.12 이상이 필요합니다.
 - 화면 코드(`src/app.js`)의 함수는 가능하면 테스트에서 소스를 직접 읽어 실행하는 방식으로 검사합니다.
 
 ## 서버 함수와 휴대폰 앱
@@ -46,3 +62,8 @@
 - 휴대폰 앱은 `docs/`(GitHub Pages)입니다. 계산 함수는 `docs/core.js`에 두고 테스트에서 직접 불러 검사합니다.
 - `docs/app.js`가 불러오는 supabase-js 버전은 package.json의 버전과 같아야 합니다. (테스트가 확인)
 - 서버 함수는 사용자의 로그인 토큰으로만 DB와 저장소에 접근합니다. secret 키를 쓰지 않습니다.
+
+## 동시 사용
+
+- PO, Expense, 거래처, 제품에는 `row_version`이 있습니다. 수정 창은 열 때 읽은 번호를 `editVer`에 두고, 저장할 때 같이 보내서 다른 사람이 먼저 바꿨으면 거부합니다. 새 수정 화면을 만들면 같은 방식을 따릅니다.
+- 실시간 반영은 `src/app.js`의 `PAGE_TABLES`(화면 → 지켜볼 테이블, 새로 고침 함수)로 정합니다. 새 화면을 추가하면 여기에도 넣습니다.
