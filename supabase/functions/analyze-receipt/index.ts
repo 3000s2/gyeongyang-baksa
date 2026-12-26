@@ -24,7 +24,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 
 // ===== SHARED PARSE START =====
 // 이 표시부터 'SHARED PARSE END'까지는 Supabase Edge Function(supabase/functions/analyze-receipt/index.ts)에도 똑같이 들어 있습니다.
-// 한쪽을 고치면 다른 쪽도 똑같이 고치세요. (테스트가 두 부분이 같은지 확인합니다)
+// 한쪽을 수정하면 다른 쪽도 똑같이 수정하세요. (테스트가 두 부분이 같은지 확인합니다)
 const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 
 function normalizeEndpoint(ep) {
@@ -123,15 +123,15 @@ function parseReceiptResult(result, fallbackDate) {
   if (tax == null) tax = 0;
   if (total != null && Math.abs(subtotal + tax - total) > 0.05) warnings.push('세전 금액 + 세금이 합계와 맞지 않습니다. 확인해 주세요.');
   if (!merchant) warnings.push('상호를 찾지 못했습니다.');
-  if (!date) { date = fallbackDate || ''; warnings.push('날짜를 찾지 못해 오늘 날짜를 넣었습니다.'); }
+  if (!date) { date = fallbackDate || ''; warnings.push('날짜를 찾지 못해 당일 날짜를 넣었습니다.'); }
 
   const items = parseItems(f.Items, tax > 0);
-  // 세율은 과세 라인 합계 기준으로 계산합니다. (면세 식료품이 섞인 영수증에서 13%가 6%처럼 보이지 않도록)
+  // 세율은 과세 품목 합계 기준으로 계산합니다. (면세 식료품이 섞인 영수증에서 13%가 6%처럼 보이지 않도록)
   const taxableBase = items.length ? items.filter(i => i.taxable).reduce((s, i) => s + i.amount, 0) : subtotal;
   const hstRate = taxableBase > 0 && tax > 0 ? snapRate(tax / taxableBase * 100) : 0;
   if (items.length) {
     const lineSum = round2(items.reduce((s, i) => s + i.amount, 0));
-    if (Math.abs(lineSum - subtotal) > 0.05) warnings.push(`품목 라인 합계(${lineSum.toFixed(2)})가 세전 금액(${round2(subtotal).toFixed(2)})과 다릅니다. 빠진 줄이나 할인 줄이 있는지 확인해 주세요.`);
+    if (Math.abs(lineSum - subtotal) > 0.05) warnings.push(`품목 품목 합계(${lineSum.toFixed(2)})가 세전 금액(${round2(subtotal).toFixed(2)})과 다릅니다. 누락된 품목이나 할인 항목이 있는지 확인하세요.`);
   }
   return {
     merchant, date,
@@ -154,7 +154,7 @@ function azureConfig() {
   if (!endpoint || !key) throw new Error('서버에 Azure 설정이 없습니다. Supabase → Edge Functions → Secrets에 AZURE_DI_ENDPOINT와 AZURE_DI_KEY를 넣어 주세요.');
   return { endpoint: normalizeEndpoint(endpoint), key };
 }
-// 토론토 기준 오늘 날짜 (YYYY-MM-DD)
+// 토론토 기준 당일 날짜 (YYYY-MM-DD)
 function localDate(d = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }
@@ -201,7 +201,7 @@ async function usage(db) {
   return { key, month: localDate().slice(0, 7), count: Number(data && data.value) || 0, limit: FREE_MONTHLY_LIMIT };
 }
 
-// 이전에 같은 가맹점으로 저장한 지출 이름을 찾아 기본값으로 씁니다. (예: H-Mart → 식자재)
+// 이전에 같은 가맹점으로 저장한 지출명을 찾아 기본값으로 씁니다. (예: H-Mart → 식자재)
 async function suggestName(db, merchant) {
   if (!merchant) return '';
   const { data } = await db.from('expenses').select('name').like('note', `%가맹점: ${merchant}%`).order('id', { ascending: false }).limit(1);

@@ -1,39 +1,42 @@
 // 휴대폰 앱의 계산·형식 함수 (화면과 Supabase에 의존하지 않으므로 tests에서 직접 검사합니다)
 
-export const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+// 소수 계산 오차(예: 1.005가 1.00499…로 저장됨) 때문에 DB와 1센트 어긋나지 않도록 아주 작은 값을 더해 반올림합니다.
+export const round2 = n => { const v = Number(n) || 0; return Math.sign(v) * Math.round(Math.abs(v) * 100 + 1e-6) / 100; };
 
 // HST %를 바꿨을 때의 HST 금액: 세전 금액 × 세율
 export function taxFromRate(subtotal, rate) {
-  return Math.round((Number(subtotal) || 0) * (Number(rate) || 0)) / 100;
+  return round2((Number(subtotal) || 0) * (Number(rate) || 0) / 100);
 }
 
 // 지출 항목: T2125의 줄 번호, 한국어 이름, 영어 이름 (src/app.js의 EXP_CATS와 같아야 합니다. 테스트가 확인)
 // ===== EXP_CATS START =====
 export const EXP_CATS = [
-  ['8320','식자재·재료 구입 (매출원가)','Purchases (cost of goods sold)'],
-  ['8450','포장재 등 기타 원가 (매출원가)','Other costs (cost of goods sold)'],
-  ['8521','광고','Advertising'],
-  ['8523','식사·접대','Meals and entertainment'],
-  ['8590','못 받은 돈 (대손)','Bad debts'],
-  ['8690','보험','Insurance'],
-  ['8710','이자·은행 수수료','Interest and bank charges'],
-  ['8760','사업세·면허·회비','Business taxes, licences and memberships'],
-  ['8810','사무 비용 (소모품)','Office expenses'],
-  ['8811','문구·사무용품','Office stationery and supplies'],
-  ['8860','전문가 비용 (회계·법률)','Professional fees'],
-  ['8871','관리·행정 수수료','Management and administration fees'],
-  ['8910','임대료','Rent'],
-  ['8960','수리·유지보수','Repairs and maintenance'],
-  ['9060','급여·복리후생','Salaries, wages and benefits'],
+  ['8320','식자재·재료 매입 (매출원가)','Purchases (cost of goods sold)'],
+  ['8340','직접 인건비 (매출원가)','Direct wage costs (cost of goods sold)'],
+  ['8360','외주비 (매출원가)','Subcontracts (cost of goods sold)'],
+  ['8450','포장재 및 기타 원가 (매출원가)','Other costs (cost of goods sold)'],
+  ['8521','광고선전비','Advertising'],
+  ['8523','식대·접대비','Meals and entertainment'],
+  ['8590','대손금 (회수 불능 채권)','Bad debts'],
+  ['8690','보험료','Insurance'],
+  ['8710','이자 및 은행 수수료','Interest and bank charges'],
+  ['8760','사업세·면허료·회비','Business taxes, licences and memberships'],
+  ['8810','사무용품비 (문구·우편)','Office expenses'],
+  ['8811','업무 소모품비 (청소용품 등)','Office stationery and supplies'],
+  ['8860','전문가 수수료 (회계·법률)','Professional fees'],
+  ['8871','관리비·행정 수수료','Management and administration fees'],
+  ['8910','임차료','Rent'],
+  ['8960','수선유지비','Repairs and maintenance'],
+  ['9060','급여 및 복리후생비','Salaries, wages and benefits'],
   ['9180','재산세','Property taxes'],
   ['9200','출장비','Travel expenses'],
-  ['9220','공과금 (전기·수도·전화·인터넷)','Utilities'],
-  ['9224','연료비 (차량 제외)','Fuel costs (except motor vehicles)'],
+  ['9220','수도광열비·통신비','Utilities'],
+  ['9224','장비 연료비 (차량 제외)','Fuel costs (except motor vehicles)'],
   ['9270','기타 비용','Other expenses'],
-  ['9275','배송·운송비','Delivery, freight and express'],
-  ['9281','차량 비용','Motor vehicle expenses'],
-  ['9936','장비 구입 (감가상각 CCA)','Capital cost allowance (equipment)'],
-  ['9945','집 사업 공간 비용','Business-use-of-home expenses']
+  ['9275','운반비·배송비','Delivery, freight and express'],
+  ['9281','차량유지비','Motor vehicle expenses'],
+  ['9936','장비 구입 (감가상각비 CCA)','Capital cost allowance (equipment)'],
+  ['9945','자택 사업장 비용','Business-use-of-home expenses']
 ];
 // ===== EXP_CATS END =====
 
@@ -59,9 +62,9 @@ function sameShop(a, b) {
   if (a === b) return true;
   return Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a));
 }
-// rows: 지난 지출 (최신순) [{name, note, category}]
+// rows: 기존 지출 (최신순) [{name, note, category}]
 // 돌려주는 함수에 {name, merchant}를 넣으면 비슷한 가게의 가장 최근 지출을 찾아 {name, category}를 돌려줍니다.
-// 항목은 가게(가맹점)가 비슷한 지출을 먼저 보고, 없으면 지출 이름이 비슷한 지출을 봅니다.
+// 항목은 가게(가맹점)가 비슷한 지출을 먼저 보고, 없으면 지출명이 비슷한 지출을 봅니다.
 function makeSuggester(rows) {
   const list = (rows || []).map(r => ({ name: r.name || '', category: r.category || '', n: normName(r.name), m: normName(merchantOf(r.note)) }));
   return ({ name, merchant }) => {
@@ -74,34 +77,64 @@ function makeSuggester(rows) {
 // ===== NAME MATCH END =====
 export { normName, merchantOf, sameShop, makeSuggester };
 
+// 판매 단위 (src/app.js의 UNITS와 같아야 합니다. 테스트가 확인)
+export const UNITS = ['400g','800g','1kg','1.5kg','1.8kg','2kg','3kg','5kg','10kg','20kg','30lb'];
+// 제품의 단위별 단가. 등록하지 않은 단위는 '' (주문할 때 직접 입력), 단위가 없으면 기본 단가
+export const unitPrice = (c, unit) => !c ? '' : unit ? ((c.prices || {})[unit] ?? '') : (Number(c.price) || '');
+
 // 새 주문 화면의 예상 합계. 저장할 때는 DB 함수 create_po가 같은 규칙으로 다시 계산합니다. (테스트가 같은지 확인)
-// lines: [{catId, qty, price?, name?}] (price가 있으면 그 단가, 없으면 제품 목록의 가격), catalog: [{id, price}]
+// lines: [{catId, qty, price?, name?}] (price가 있으면 그 단가, 없으면 제품 목록의 가격), catalog: [{id, price, taxable}]
 // disc: 주문에 이미 있던 할인 {discount, type} (수정할 때만)
 export function orderPreview(lines, catalog, hstRate, disc) {
-  let sub = 0, count = 0;
+  let sub = 0, taxSub = 0, count = 0;
   for (const l of lines || []) {
     const c = (catalog || []).find(x => String(x.id) === String(l.catId));
     const q = Math.round((parseFloat(l.qty) || 0) * 1000) / 1000;
     if ((!c && !l.name) || !(q > 0)) continue;
     const has = l.price != null && l.price !== '';
-    count++; sub += round2(q * Number(has ? l.price : c ? c.price : 0));
+    const amt = round2(q * Number(has ? l.price : c ? c.price : 0)), tax = l.taxable ?? (c ? c.taxable : 1);
+    count++; sub += amt; if (tax == null || Number(tax) !== 0) taxSub += amt;
   }
   sub = round2(sub);
   const dv = Number(disc && disc.discount) || 0, discount = disc && disc.type === '%' ? round2(sub * dv / 100) : round2(dv);
-  const net = round2(sub - discount), hst = round2(net * (Number(hstRate) || 0) / 100);
+  const net = round2(sub - discount), hst = sub ? round2(round2(taxSub - discount * taxSub / sub) * (Number(hstRate) || 0) / 100) : 0;
   return { count, subtotal: sub, discount, hst, total: round2(net + hst) };
+}
+
+// 목록을 페이지로 나눕니다. 지워서 줄어든 경우에는 마지막 페이지를 표시합니다.
+export function pageOf(list, pg, size) {
+  const cur = Math.min(Math.max(pg || 1, 1), Math.max(Math.ceil((list || []).length / size), 1));
+  return { cur, rows: (list || []).slice((cur - 1) * size, cur * size) };
+}
+// 페이지 버튼. 한 페이지면 아무것도 보여 주지 않습니다.
+export function pagerHtml(total, cur, size) {
+  const n = Math.ceil(total / size); if (n <= 1) return '';
+  return `<div class="pager"><button class="light" data-act="pg" data-n="${cur - 1}"${cur <= 1 ? ' disabled' : ''}>이전</button><span>${cur} / ${n}쪽 <small>모두 ${total}건</small></span><button class="light" data-act="pg" data-n="${cur + 1}"${cur >= n ? ' disabled' : ''}>다음</button></div>`;
 }
 
 // 수량 글자: 소수 셋째 자리까지 + 단위
 export const qtyText = (q, unit) => String(Math.round((Number(q) || 0) * 1000) / 1000) + (unit || '');
 
-// 배달 예정일을 읽기 쉽게: '3일 늦음', '오늘', '내일', '12월 28일 (월)', '날짜 미정'
+// 배달 예정일을 읽기 쉽게: '3일 지연', '오늘', '내일', '12월 28일 (월)', '날짜 미정'
 export function dueLabel(date, today) {
   if (!date) return { key: 'none', text: '날짜 미정' };
   const a = new Date(date + 'T12:00:00Z'), n = Math.round((a - new Date(today + 'T12:00:00Z')) / 86400000);
   const day = `${a.getUTCMonth() + 1}월 ${a.getUTCDate()}일 (${'일월화수목금토'[a.getUTCDay()]})`;
-  if (n < 0) return { key: 'late', text: `${day}, ${-n}일 늦음` };
+  if (n < 0) return { key: 'late', text: `${day}, ${-n}일 지연` };
   return { key: date, text: n === 0 ? `오늘, ${day}` : n === 1 ? `내일, ${day}` : day };
+}
+
+// 제품별 재고: 현재고(moves의 합), 출고 예정(아직 배달하지 않은 주문), 생산 필요
+// 만들 것이 있는 제품을 먼저, 그다음은 이름 순서로 돌려줍니다. (컴퓨터 앱의 '생산 계획'과 같은 계산)
+export function stockRows(catalog, moves, orders) {
+  const r3 = n => Math.round(n * 1000) / 1000, have = {}, need = {};
+  for (const m of moves || []) have[m.catalog_id] = (have[m.catalog_id] || 0) + Number(m.qty);
+  for (const o of orders || []) {
+    if (o.payment_status === 'Cancelled' || ['canceled', 'cancelled', 'rejected', 'missed'].includes(o.order_status || '')) continue;
+    for (const i of o.po_items || []) if (i.catalog_id != null) need[i.catalog_id] = (need[i.catalog_id] || 0) + Number(i.stock_qty ?? i.qty);
+  }
+  return (catalog || []).map(c => { const h = r3(have[c.id] || 0), n = r3(need[c.id] || 0); return { id: c.id, name: c.name, unit: c.unit || '', have: h, need: n, make: Math.max(r3(n - h), 0) }; })
+    .sort((a, b) => (b.make > 0) - (a.make > 0) || a.name.localeCompare(b.name));
 }
 
 // save_receipt_draft(DB 함수)에 넘길 값. 컴퓨터 앱(electron/main.js의 ai-draft-save)과 같은 형식입니다.
@@ -123,7 +156,7 @@ export function buildSaveParams(draftId, f) {
   };
 }
 
-// 토론토 기준 오늘 날짜 (YYYY-MM-DD). 휴대폰 시간대가 달라도 가게 기준 날짜를 씁니다.
+// 토론토 기준 당일 날짜 (YYYY-MM-DD). 휴대폰 시간대가 달라도 가게 기준 날짜를 씁니다.
 export function localDate(d = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }

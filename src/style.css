@@ -182,3 +182,7 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--acc);vertical-ali
 .dlist{max-height:420px;overflow-y:auto}
 .drow{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:9px 4px;cursor:pointer}.drow:hover{background:var(--soft)}.drow:last-child{border-bottom:0}
 .drow .dd{font-weight:600;word-break:keep-all}.drow .dn{display:block}
+.sale-item .ln-tax{display:flex;align-items:center;gap:5px;height:42px;font-size:.93em;cursor:pointer;white-space:nowrap}
+.dlist+.pager{margin-top:8px}
+.pgrid{min-width:0}.pgrid input{width:100%;min-width:58px;height:34px;padding:4px 5px;box-sizing:border-box;-moz-appearance:textfield;text-align:right}.pgrid td,.pgrid th{padding:4px 4px}.pgrid input::-webkit-inner-spin-button{display:none}.pgrid td:first-child{white-space:nowrap}.pgrid input.bad{border-color:var(--red,#B93A08)}
+.ugrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.ugrid label{font-size:.86em;margin:0}.ugrid input{margin-top:3px;width:100%;box-sizing:border-box;min-width:0}

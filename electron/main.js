@@ -49,7 +49,7 @@ app.whenReady().then(async () => {
     icon: path.join(__dirname, '../src/icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false }
   });
-  // 보안: 앱 창은 앱 파일만 보여 줍니다. 다른 주소로 이동하거나 새 창을 여는 것을 막고,
+  // 보안: 앱 창은 앱 파일만 표시합니다. 다른 주소로 이동하거나 새 창을 여는 것을 막고,
   // 허용한 사이트(Google 지도, GitHub)의 https 주소만 기본 브라우저로 엽니다.
   const APP_PAGE = require('url').pathToFileURL(path.join(__dirname, '../src/index.html')).href;
   const openOutside = (url) => {
@@ -206,6 +206,7 @@ ipcMain.handle('payment-multi', (e, poIds, amount, date, note) => svcCall(() => 
 ipcMain.handle('customer-add', (e, data) => svcCall(() => svc.addCustomer(needDb(), data)));
 ipcMain.handle('customer-update', (e, data) => svcCall(() => svc.updateCustomer(needDb(), data)));
 ipcMain.handle('expense-save', (e, data) => svcCall(() => svc.saveExpense(needDb(), data)));
+ipcMain.handle('po-refund', (e, data) => svcCall(() => svc.refundPO(needDb(), data)));
 ipcMain.handle('stock-add', (e, catalogId, kind, qty, note) => svcCall(() => svc.addStock(needDb(), catalogId, kind, qty, note)));
 ipcMain.handle('stock-delete', (e, moveId) => svcCall(() => svc.deleteStockMove(needDb(), moveId)));
 
@@ -395,8 +396,8 @@ ipcMain.handle('ai-import-files', async () => {
       const sorted = [...r.filePaths].sort((a, b) => path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true }));
       const c = await dialog.showMessageBox(win, {
         type: 'question', title: '영수증 자동 입력',
-        message: `사진 ${r.filePaths.length}장을 골랐습니다. 어떻게 처리할까요?`,
-        detail: '긴 영수증 하나를 나눠 찍었다면 [한 영수증으로 합치기]를 누르세요. 파일 이름 순서대로 위에서부터 이어 붙입니다.\n(찍을 때 앞 사진과 겹치는 줄이 없어야 품목이 두 번 잡히지 않습니다)',
+        message: `사진 ${r.filePaths.length}장을 선택했습니다. 처리 방법을 선택하세요.`,
+        detail: '긴 영수증을 나누어 촬영한 경우 [한 영수증으로 합치기]를 누르세요. 파일 이름 순서대로 위에서부터 이어 붙입니다.\n(앞 사진과 겹치는 줄이 있으면 품목이 중복 인식될 수 있습니다)',
         buttons: ['각각 다른 영수증', '한 영수증으로 합치기', '취소'], defaultId: 0, cancelId: 2, noLink: true
       });
       if (c.response === 2) return { ok: false, error: 'Cancelled' };
@@ -446,7 +447,7 @@ ipcMain.handle('expense-items', (e, expenseId) => svcCall(async () => ({
   ok: true, items: await needDb().query('SELECT * FROM expense_items WHERE expense_id=? ORDER BY line_no,id', [expenseId])
 })));
 
-// 가져오기 취소: 올린 사진과 초안을 지웁니다. 같은 사진을 나중에 다시 가져올 수 있습니다.
+// 가져오기 취소: 올린 사진과 초안을 삭제합니다. 같은 사진을 나중에 다시 가져올 수 있습니다.
 // (이미 사용한 Azure 무료 사용량은 돌아오지 않습니다)
 async function cancelDraft(dr) {
   const db = needOnline();
@@ -515,7 +516,7 @@ ipcMain.handle('generate-invoice-pdf', async (e, htmlContent) => {
 
 // IPC: Export Tax Report to XLSX
 ipcMain.handle('export-tax-xlsx', async (e, data) => {
-  const r = await dialog.showSaveDialog({ title: '회계사용 엑셀 저장', defaultPath: `Tax_Report_${data.year}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
+  const r = await dialog.showSaveDialog({ title: '회계사 제출용 엑셀 저장', defaultPath: `Tax_Report_${data.year}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
   if (r.canceled) return { ok: false };
   try {
     const wb = XLSX.utils.book_new();
@@ -553,7 +554,10 @@ ipcMain.handle('export-tax-xlsx', async (e, data) => {
       return rows;
     };
     addSheet('Expenses by Category', taxTable(`Expenses by Category (T2125 lines) ${year}`, 'Category', data.expCats.map(c => ({ ...c, label: c.cat })), exp), [44, 16, 14, 16, 10]);
-    addSheet('Sales by Payment', taxTable(`Sales by Payment Method ${year}`, 'Method', data.methods.map(m => ({ ...m, label: m.name })), rev), [24, 16, 14, 16, 10]);
+const mRows = [[`Payments Received by Method ${year} (by payment date, HST included)`], [], ['Method', 'Amount received', 'Count'], ...data.methods.map(m => [m.name, money(m.amt), m.cnt])];
+    const mLast = data.methods.length + 3;
+    if (data.methods.length) mRows.push(['TOTAL', calc(`SUM(B4:B${mLast})`, data.methods.reduce((t, m) => t + m.amt, 0)), count(`SUM(C4:C${mLast})`, data.methods.reduce((t, m) => t + m.cnt, 0))]);
+    addSheet('Payments Received', mRows, [24, 18, 10]);
 
     const moRows = [[`Monthly ${year}`], [], ['Month', 'Orders', 'Sales (before HST)', 'HST collected', 'Expense count', 'Expenses (before HST)', 'HST paid', 'Sales minus expenses']];
     data.monthly.forEach((m, i) => moRows.push([m.month, m.orders, money(m.rev), money(m.revHST), m.expCnt, money(m.exp), money(m.expHST), calc(`C${i + 4}-F${i + 4}`, m.net)]));
@@ -646,7 +650,7 @@ ipcMain.handle('gmap-directions', async (e, origin, destination, waypoints) => {
 
 // ---- 확인/알림 창 ----
 // 화면의 window.confirm / window.alert는 Windows에서 닫힌 뒤 입력칸이 먹통이 되는 Electron 문제가 있습니다.
-// 그래서 같은 동작(동기식)을 Electron 대화상자로 대신 보여 줍니다.
+// 그래서 같은 동작(동기식)을 Electron 대화상자로 대신 표시합니다.
 ipcMain.on('dlg-confirm', (e, msg) => {
   const parent = BrowserWindow.fromWebContents(e.sender) || win;
   const r = dialog.showMessageBoxSync(parent, { type: 'question', buttons: ['확인', '취소'], defaultId: 0, cancelId: 1, title: '나만의 경영박사', message: String(msg ?? '') });
@@ -873,7 +877,7 @@ ipcMain.handle('backup-open-dir', async () => {
   return err ? { ok: false, error: err } : { ok: true };
 });
 
-// ---------- 지운 항목 되돌리기 / 완전 삭제 (변경 기록 화면) ----------
+// ---------- 삭제한 항목 되돌리기 / 완전 삭제 (변경 기록 화면) ----------
 // DB 함수 restore_deleted / purge_deleted가 처리합니다. (supabase/setup.sql)
 const dbFnError = (err, fn) => /does not exist/.test(String(err && err.message)) && String(err.message).includes(fn)
   ? 'Supabase SQL Editor에서 최신 setup.sql을 한 번 더 실행해 주세요.' : friendlyError(err);
@@ -894,7 +898,7 @@ ipcMain.handle('audit-purge', async (e, auditId) => {
   try {
     const row = await needOnline().one('SELECT purge_deleted(?) AS r', [Number(auditId)]);
     const res = typeof row.r === 'string' ? JSON.parse(row.r) : row.r;
-    // 지출이면 영수증 사진도 바로 지웁니다. (Supabase 저장소, 이 컴퓨터의 임시 사본과 백업 폴더 사본)
+    // 지출이면 영수증 사진도 바로 삭제합니다. (Supabase 저장소, 이 컴퓨터의 임시 사본과 백업 폴더 사본)
     const photos = String(res.photos || '').split('|').filter(Boolean);
     let photoError = '';
     if (photos.length) {
@@ -907,10 +911,10 @@ ipcMain.handle('audit-purge', async (e, auditId) => {
   } catch (err) { return { ok: false, error: dbFnError(err, 'purge_deleted') }; }
 });
 
-// ---------- 쓰지 않는 영수증 사진 정리 ----------
-// 지운 Expense의 사진처럼 어디에도 연결되지 않은 사진을 Supabase 저장소에서 지웁니다.
-// 실수로 지운 것을 되살릴 수 있도록, 최근 30일 안에 올렸거나 지운 사진은 남겨 둡니다. (supabase/setup.sql의 orphan_receipts)
-// 컴퓨터의 백업 폴더에 받아 둔 사진은 지우지 않습니다.
+// ---------- 미사용 영수증 사진 정리 ----------
+// 지운 Expense의 사진처럼 어디에도 연결되지 않은 사진을 Supabase 저장소에서 삭제합니다.
+// 삭제한 항목을 복원할 수 있도록, 최근 30일 이내에 등록하거나 삭제한 사진은 보관합니다. (supabase/setup.sql의 orphan_receipts)
+// 컴퓨터의 백업 폴더에 저장된 사진은 삭제하지 않습니다.
 const ORPHAN_DAYS = 30;
 async function findOrphanReceipts() {
   const rows = await needOnline().query('SELECT name, bytes FROM orphan_receipts(?)', [ORPHAN_DAYS]);
@@ -941,7 +945,7 @@ ipcMain.handle('receipts-cleanup', async () => {
   try { return { ok: true, ...(await cleanupOrphanReceipts()) }; } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
 
-// Supabase 사용량 (DB 크기, 사진 저장소). 무료 플랜 한도와 비교해서 보여 줍니다.
+// Supabase 사용량 (DB 크기, 사진 저장소). 무료 플랜 한도와 비교해서 표시합니다.
 const FREE_DB_BYTES = 500 * 1024 * 1024;
 const FREE_STORAGE_BYTES = 1024 * 1024 * 1024;
 ipcMain.handle('cloud-usage', async () => {
@@ -972,7 +976,7 @@ ipcMain.handle('import-old-db', async () => {
   try {
     const db = needOnline();
     if (!(await sync.isCloudEmpty(db))) throw new Error('Supabase에 이미 데이터가 있습니다. 가져오기는 비어 있는 DB에만 할 수 있습니다.');
-    // 예전 버전이 DB를 두던 위치를 기본값으로 보여 줍니다.
+    // 예전 버전이 DB를 두던 위치를 기본값으로 표시합니다.
     let defaultPath = userDataDir;
     try {
       const old = JSON.parse(fs.readFileSync(path.join(userDataDir, 'config.json'), 'utf8'));

@@ -57,6 +57,9 @@ body.has-tabs main{padding-bottom:calc(80px + env(safe-area-inset-bottom))}
 #tabs button{flex:1;background:none;border:0;border-top:3px solid transparent;color:var(--muted);border-radius:0;padding:8px 4px;height:56px;font-weight:500}
 #tabs button.on{color:var(--blue);border-top-color:var(--blue);font-weight:700}
 /* 배달 */
+.seg2{display:flex;margin:10px 0 4px;border:1px solid var(--border);border-radius:6px;overflow:hidden}.seg2.hidden{display:none}.seg2 button{flex:1;background:#fff;color:var(--text);border-radius:0}.seg2 button.on{background:var(--text);color:#fff}
+.ritem{border-top:1px solid var(--border);padding:10px 0}.rtop{display:flex;gap:8px}.rtop input{flex:1;margin:0}.rnum{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:6px}.rnum label{margin:0;font-size:12px}.rnum input{margin:2px 0 0}
+.pager{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0}.pager button{flex:none;width:96px}.pager span{text-align:center}.pager small{display:block;color:var(--muted)}
 .dday{display:flex;justify-content:space-between;align-items:center;font-weight:700;margin:16px 2px 6px}.dday:first-child{margin-top:4px}.dday span:last-child{color:var(--muted);font-weight:500;font-size:14px}
 .dday.late span:first-child{color:var(--red)}
 .ohead{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
@@ -76,9 +79,11 @@ body.has-tabs main{padding-bottom:calc(80px + env(safe-area-inset-bottom))}
 .gorder span{flex:1}
 .custpick{display:block;width:100%;text-align:left;margin-top:6px;font-weight:500}
 .nline{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}.nline select{flex:3;min-width:0}.nline input{flex:1;min-width:64px}
-label.lnp{flex-basis:100%;display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0}.nline .lnp input{flex:none;width:110px;padding:7px 10px}
+.nline select.lnCat{flex:1 1 100%}.nline label.lnp{order:1;flex:1 1 0;min-width:0;margin:0;font-size:12px}.nline .lnp input,.nline .lnp select{display:block;width:100%;min-width:0;margin:2px 0 0;padding:9px 8px}.nline .lnp.q{order:0;flex:0 0 72px}.nline>button{order:2;align-self:flex-end;height:42px}.nline{border-bottom:1px solid var(--border);padding-bottom:10px}
 button.red-t{color:var(--red)}
-/* 거래처 노트 알림 */
+/* 재고 */
+.snum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0 10px}.snum span{display:block;font-size:13px;color:var(--muted)}.snum b{font-size:19px;overflow-wrap:anywhere}
+/* 거래처 특이사항 알림 */
 #noteAlert{position:fixed;inset:0;z-index:40;background:rgba(18,26,46,.65);display:flex;align-items:center;justify-content:center;padding:20px}
 #noteAlert>div{background:#fff;border-top:6px solid #D9480F;border-radius:8px;padding:24px 20px 20px;width:100%;max-width:420px;text-align:center}
 #noteAlert .nt{font-size:24px;font-weight:700;line-height:1.4;margin:10px 0 20px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -94,7 +99,7 @@ button.red-t{color:var(--red)}
   <div id="hdrBtns" class="hidden"><button id="btnLogout">로그아웃</button></div></div>
   <div id="stats" class="hidden"></div></header>
 <main id="app"><div class="center muted" style="padding:40px">불러오는 중...</div></main>
-<nav id="tabs" class="hidden" aria-label="메뉴"><button data-tab="orders">배달</button><button data-tab="new">새 주문</button><button data-tab="unpaid">받을 돈</button><button data-tab="receipts">영수증</button></nav>
+<nav id="tabs" class="hidden" aria-label="메뉴"><button data-tab="orders">배달</button><button data-tab="new">새 주문</button><button data-tab="unpaid">미수금</button><button data-tab="stock">재고</button><button data-tab="receipts">영수증</button></nav>
 <noscript><div class="msg err">이 앱은 JavaScript가 필요합니다.</div></noscript>
 <script type="module" src="app.js"></script>
 </body>

@@ -1,12 +1,12 @@
-// 나만의 경영박사 v6.1
+// 나만의 경영박사 v6.4
 // SQL 작성 규칙: 이 파일의 SQL은 Supabase(PostgreSQL)와 오프라인 사본(SQLite)에서 모두 실행됩니다.
 // 그래서 두 DB에서 같은 뜻인 문법만 씁니다. 예) 월: SUBSTR(date,1,7) / 검색: LOWER(col) LIKE LOWER(?) / 새 id: INSERT ... RETURNING id
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
 // Windows Electron 문제: 브라우저 기본 confirm/alert 창을 닫은 뒤 입력칸에 글자가 안 들어갑니다.
-// 같은 사용법(동기식)을 유지하면서 Electron 대화상자로 바꿔 보여 줍니다. (electron/main.js의 dlg-confirm / dlg-alert)
+// 같은 사용법(동기식)을 유지하면서 Electron 대화상자로 바꿔 표시합니다. (electron/main.js의 dlg-confirm / dlg-alert)
 if(window.api?.confirmSync){window.confirm=m=>window.api.confirmSync(m);window.alert=m=>{window.api.alertSync(m);};}
 // DB 저장(apiRun)이 실패하면 알려 줍니다. (오프라인 보기 전용이거나 인터넷이 끊긴 경우 등)
-// DB 조회(apiQuery)가 인터넷 문제로 실패하면 화면 아래에 안내 띠를 보여 줍니다.
+// DB 조회(apiQuery)가 인터넷 문제로 실패하면 화면 아래에 안내 띠를 표시합니다.
 const apiQuery=async(sql,params)=>{const r=await window.api.query(sql,params);if(r&&r.ok===false&&/인터넷|Supabase에 접속/.test(r.error||''))showConnLost();return r;};
 function showConnLost(){
   if(document.getElementById('offBar')||window._appMode!=='online')return;
@@ -14,12 +14,12 @@ function showConnLost(){
   b.innerHTML='인터넷 연결이 끊겼거나 Supabase에 접속할 수 없습니다. <button onclick="doReconnect()">다시 연결 / 오프라인 보기</button>';
   document.body.appendChild(b);
 }
-const CONFLICT_MSG='다른 사람(또는 다른 기기)이 이 항목을 먼저 바꿨거나 지웠습니다. 창을 닫고 다시 열어서 바뀐 내용을 확인한 뒤 다시 저장하세요.';
+const CONFLICT_MSG='다른 사용자 또는 기기에서 이 항목을 먼저 변경하거나 삭제했습니다. 창을 닫고 다시 열어 변경 내용을 확인한 뒤 저장하세요.';
 const apiRun=async(sql,params)=>{const r=await window.api.run(sql,params);if(r&&r.ok===false)alert('저장하지 못했습니다.\n'+(r.error||''));return r;};
 // 금액: $1,234.50, 마이너스는 −$38.98 (모두 캐나다 달러)
 const fC=n=>{const v=Math.round((Number(n)||0)*100)/100;return (v<0?'−$':'$')+Math.abs(v).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});};
 const fN=n=>Number(n||0).toLocaleString();
-// 결제 상태와 결제 방법도 DB 값은 그대로 두고 화면에만 한국어로 보여 줍니다.
+// 결제 상태와 결제 방법도 DB 값은 그대로 두고 화면에만 한국어로 표시합니다.
 const PAY_LABEL={Paid:'입금 완료',Partial:'일부 입금',Unpaid:'미입금',Cancelled:'취소됨'};
 const payL=s=>PAY_LABEL[s||'Unpaid']||s;
 const METHOD_LABEL={CASH:'현금','E-transfer':'이체 (E-transfer)',Cheque:'체크 (Cheque)'};
@@ -30,35 +30,37 @@ const methodL=m=>METHOD_LABEL[m]||m||'';
 // 최종 분류는 회계사와 확인하세요. DB에는 줄 번호만 저장합니다.
 // ===== EXP_CATS START =====
 const EXP_CATS = [
-  ['8320','식자재·재료 구입 (매출원가)','Purchases (cost of goods sold)'],
-  ['8450','포장재 등 기타 원가 (매출원가)','Other costs (cost of goods sold)'],
-  ['8521','광고','Advertising'],
-  ['8523','식사·접대','Meals and entertainment'],
-  ['8590','못 받은 돈 (대손)','Bad debts'],
-  ['8690','보험','Insurance'],
-  ['8710','이자·은행 수수료','Interest and bank charges'],
-  ['8760','사업세·면허·회비','Business taxes, licences and memberships'],
-  ['8810','사무 비용 (소모품)','Office expenses'],
-  ['8811','문구·사무용품','Office stationery and supplies'],
-  ['8860','전문가 비용 (회계·법률)','Professional fees'],
-  ['8871','관리·행정 수수료','Management and administration fees'],
-  ['8910','임대료','Rent'],
-  ['8960','수리·유지보수','Repairs and maintenance'],
-  ['9060','급여·복리후생','Salaries, wages and benefits'],
+  ['8320','식자재·재료 매입 (매출원가)','Purchases (cost of goods sold)'],
+  ['8340','직접 인건비 (매출원가)','Direct wage costs (cost of goods sold)'],
+  ['8360','외주비 (매출원가)','Subcontracts (cost of goods sold)'],
+  ['8450','포장재 및 기타 원가 (매출원가)','Other costs (cost of goods sold)'],
+  ['8521','광고선전비','Advertising'],
+  ['8523','식대·접대비','Meals and entertainment'],
+  ['8590','대손금 (회수 불능 채권)','Bad debts'],
+  ['8690','보험료','Insurance'],
+  ['8710','이자 및 은행 수수료','Interest and bank charges'],
+  ['8760','사업세·면허료·회비','Business taxes, licences and memberships'],
+  ['8810','사무용품비 (문구·우편)','Office expenses'],
+  ['8811','업무 소모품비 (청소용품 등)','Office stationery and supplies'],
+  ['8860','전문가 수수료 (회계·법률)','Professional fees'],
+  ['8871','관리비·행정 수수료','Management and administration fees'],
+  ['8910','임차료','Rent'],
+  ['8960','수선유지비','Repairs and maintenance'],
+  ['9060','급여 및 복리후생비','Salaries, wages and benefits'],
   ['9180','재산세','Property taxes'],
   ['9200','출장비','Travel expenses'],
-  ['9220','공과금 (전기·수도·전화·인터넷)','Utilities'],
-  ['9224','연료비 (차량 제외)','Fuel costs (except motor vehicles)'],
+  ['9220','수도광열비·통신비','Utilities'],
+  ['9224','장비 연료비 (차량 제외)','Fuel costs (except motor vehicles)'],
   ['9270','기타 비용','Other expenses'],
-  ['9275','배송·운송비','Delivery, freight and express'],
-  ['9281','차량 비용','Motor vehicle expenses'],
-  ['9936','장비 구입 (감가상각 CCA)','Capital cost allowance (equipment)'],
-  ['9945','집 사업 공간 비용','Business-use-of-home expenses']
+  ['9275','운반비·배송비','Delivery, freight and express'],
+  ['9281','차량유지비','Motor vehicle expenses'],
+  ['9936','장비 구입 (감가상각비 CCA)','Capital cost allowance (equipment)'],
+  ['9945','자택 사업장 비용','Business-use-of-home expenses']
 ];
 // ===== EXP_CATS END =====
 const catL=c=>{const x=EXP_CATS.find(e=>e[0]===c);return x?`${x[0]} ${x[1]}`:(c?String(c):'미분류');};
 const catEn=c=>{const x=EXP_CATS.find(e=>e[0]===c);return x?`${x[0]} ${x[2]}`:(c?String(c):'Uncategorized');};
-const catOptions=sel=>`<option value="">항목 선택 (미분류)</option>${EXP_CATS.map(e=>`<option value="${e[0]}"${e[0]===sel?' selected':''}>${e[0]} ${esc(e[1])}</option>`).join('')}`;
+const catOptions=sel=>`<option value="">비용 항목 선택 (미분류)</option>${EXP_CATS.map(e=>`<option value="${e[0]}"${e[0]===sel?' selected':''}>${e[0]} ${esc(e[1])}</option>`).join('')}`;
 // ===== NAME MATCH START =====
 // 가게 이름을 비교하기 쉽게 바꿉니다. 소문자로 바꾸고, 지점 번호(#123), 기호, 띄어쓰기, 숫자,
 // store/inc/ltd 같은 말을 뺍니다. 예: 'H MART #123' → 'hmart', 'Galleria Supermarket Inc.' → 'galleriasupermarket'
@@ -81,9 +83,9 @@ function sameShop(a, b) {
   if (a === b) return true;
   return Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a));
 }
-// rows: 지난 지출 (최신순) [{name, note, category}]
+// rows: 기존 지출 (최신순) [{name, note, category}]
 // 돌려주는 함수에 {name, merchant}를 넣으면 비슷한 가게의 가장 최근 지출을 찾아 {name, category}를 돌려줍니다.
-// 항목은 가게(가맹점)가 비슷한 지출을 먼저 보고, 없으면 지출 이름이 비슷한 지출을 봅니다.
+// 항목은 가게(가맹점)가 비슷한 지출을 먼저 보고, 없으면 지출명이 비슷한 지출을 봅니다.
 function makeSuggester(rows) {
   const list = (rows || []).map(r => ({ name: r.name || '', category: r.category || '', n: normName(r.name), m: normName(merchantOf(r.note)) }));
   return ({ name, merchant }) => {
@@ -94,7 +96,7 @@ function makeSuggester(rows) {
   };
 }
 // ===== NAME MATCH END =====
-// 지난 지출로 비슷한 가게를 찾는 함수를 만듭니다. (지출 이름 · 항목 자동 채우기)
+// 기존 지출로 비슷한 가게를 찾는 함수를 만듭니다. (지출명 · 항목 자동 채우기)
 async function loadSuggester(){
   const r=await apiQuery("SELECT name,note,category FROM expenses ORDER BY id DESC LIMIT 2000");
   return makeSuggester(r.data||[]);
@@ -175,17 +177,19 @@ if(window.api?.onMenuAction){
       case 'logout': if(window._appMode)window.doLogout?.(); break;
       case 'guide': openM(`<h3>사용 가이드</h3>
         <div style="max-height:60vh;overflow-y:auto;line-height:1.8">
-          <h4>경영 현황</h4><p>이번 주, 이번 달, 올해의 매출과 지출, 받을 돈을 한눈에 봅니다. [이번에 만들 것]은 아직 배달하지 않은 주문과 만들어 둔 재고를 비교해서 얼마나 만들어야 하는지 보여 줍니다. 매출과 지출은 HST를 뺀 금액이고, HST는 받은 것과 낸 것을 따로 보여 줍니다.</p>
-          <h4>주문</h4><p>[새 주문]으로 주문을 넣습니다. 목록에서 주문을 누르면 오른쪽에 자세한 내용이 나오고, [현금으로 받음] [이체로 받음] [체크로 받음]을 한 번 누르면 입금이 기록됩니다. 잘못 눌렀으면 화면 아래의 [취소]를 누르세요. 위아래 화살표 키로도 주문을 고를 수 있습니다.</p>
-          <h4>받을 돈</h4><p>아직 다 받지 못한 돈을 거래처별로 모아서 보여 줍니다. 여러 주문을 골라 한 번에 입금하면 오래된 주문부터 채웁니다.</p>
-          <h4>지출</h4><p>지출을 항목별로 기록합니다. [영수증 자동 입력]을 쓰면 영수증 사진에서 상호, 날짜, 금액, HST를 읽어 줍니다. 휴대폰 앱에서 찍은 영수증도 여기서 확인합니다.</p>
-          <h4>제품과 재고</h4><p>파는 제품과 가격을 등록합니다. 미리 만들어 두었으면 [만들었어요]를 누르세요. 배달 전 주문을 빼고 얼마나 남는지, 얼마나 더 만들어야 하는지 보여 줍니다. 배달 완료로 표시하면 재고에서 자동으로 빠집니다.</p>
-          <h4>거래처</h4><p>이름, 전화, 주소, 노트를 등록합니다. 같은 이름이 있으면 A, B, C를 붙여 구분합니다. 노트는 그 거래처의 주문을 넣을 때 알림으로 뜨므로 알레르기 같은 내용을 적어 두세요. 주문이 있는 거래처는 지우는 대신 숨길 수 있습니다.</p>
-          <h4>거래처 리포트</h4><p>거래처마다 매출과 제일 많이 시킨 음식을 보여 줍니다.</p>
-          <h4>세금 자료</h4><p>매출, 항목별 지출(T2125), 받은 HST와 낸 HST를 모아 엑셀로 만들어 줍니다. 공제와 납부액은 회계사가 계산합니다.</p>
-          <h4>배달 경로 최적화</h4><p>Google 지도로 배달 순서를 정합니다. 회사 정보 화면에서 API 키를 먼저 설정해야 합니다.</p>
-          <h4>백업 · 연결</h4><p>데이터는 Supabase(온라인 DB)에 저장되어 여러 컴퓨터에서 동시에 쓸 수 있습니다. 만약을 대비해 고른 폴더에 사본을 자동으로 저장하고, 인터넷이 끊기면 그 사본을 보기 전용으로 열 수 있습니다.</p>
-          <h4>업데이트</h4><p>새 버전이 나오면 화면 맨 위에 알림이 뜹니다. 직접 확인하려면 도움말 메뉴의 '업데이트 확인'이나 오른쪽 위 버전 표시를 누르세요.</p>
+          <h4>경영 현황</h4><p>기간별 매출, 지출, 순이익과 미수금을 조회합니다. [생산 계획]은 미배달 주문 수량과 현재고를 비교하여 생산이 필요한 수량을 표시합니다. 매출과 지출은 HST를 제외한 금액이며, 매출 HST와 매입 HST는 별도로 집계합니다.</p>
+          <h4>주문</h4><p>[새 주문]으로 주문을 등록합니다. 목록에서 주문을 선택하면 오른쪽에 상세 내역이 표시되며, [현금 수금] [이체 수금] [체크 수금]을 누르면 잔액 전액이 입금 처리됩니다. 잘못 처리한 경우 화면 하단의 [취소]를 누르세요. 위아래 화살표 키로도 주문을 선택할 수 있습니다.</p>
+          <h4>배달</h4><p>미배달 주문을 배달 예정일 순으로 표시합니다. 이름, 전화, 주소, 주문 번호로 검색할 수 있습니다. 배달을 마친 뒤 [배달 완료]를 누르세요.</p>
+          <h4>환불 · 반품</h4><p>주문 상세 화면에서 [환불 · 반품]을 누르고 반품 수량 또는 환불 금액을 입력합니다. 해당 금액은 매출과 매출 HST에서 차감됩니다. 매입한 물품을 반품하고 환불받은 경우에는 지출 등록 화면에서 거래 유형을 '매입 환불'로 선택합니다.</p>
+          <h4>미수금</h4><p>거래처별 미수금을 집계합니다. 여러 주문을 선택하여 일괄 입금 처리할 수 있으며, 오래된 주문부터 순서대로 충당됩니다.</p>
+          <h4>지출</h4><p>지출을 비용 항목(T2125)별로 기록합니다. [영수증 자동 입력]을 이용하면 영수증 사진에서 상호, 날짜, 금액, HST를 자동으로 인식합니다. 휴대폰 앱에서 촬영한 영수증도 이 화면에서 확인합니다.</p>
+          <h4>제품 · 재고</h4><p>판매 제품과 단가를 등록하고 제품별 HST 적용 여부를 설정합니다. 생산한 수량은 [생산 입고]로 등록합니다. 현재고에서 미배달 주문 수량을 뺀 가용 재고와 부족 수량을 표시하며, 배달 완료 처리 시 재고가 자동으로 차감됩니다.</p>
+          <h4>거래처</h4><p>이름, 전화, 주소, 특이사항을 등록합니다. 동명의 거래처는 A, B, C를 붙여 구분합니다. 특이사항은 해당 거래처의 주문을 등록할 때 알림으로 표시되므로 알레르기 등 주의할 내용을 입력하세요. 주문 이력이 있는 거래처는 삭제할 수 없으며 숨김 처리할 수 있습니다.</p>
+          <h4>거래처 분석</h4><p>거래처별 매출과 최다 주문 품목을 분석합니다.</p>
+          <h4>세무 자료</h4><p>매출, 비용 항목별 지출(T2125), 매출 HST와 매입 HST를 집계하여 엑셀로 내보냅니다. 공제액과 납부액은 회계사가 산정합니다.</p>
+          <h4>배달 경로 최적화</h4><p>Google 지도를 기반으로 배달 순서를 산출합니다. 회사 정보 화면에서 API 키를 먼저 설정해야 합니다.</p>
+          <h4>백업 · 연결</h4><p>데이터는 Supabase(온라인 DB)에 저장되어 여러 컴퓨터에서 동시에 사용할 수 있습니다. 지정한 폴더에 사본을 자동으로 저장하며, 인터넷 연결이 끊기면 사본을 보기 전용으로 열람할 수 있습니다.</p>
+          <h4>업데이트</h4><p>새 버전이 배포되면 화면 상단에 알림이 표시됩니다. 직접 확인하려면 도움말 메뉴의 '업데이트 확인'이나 오른쪽 위 버전 표시를 누르세요.</p>
         </div>
         <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()">닫기</button></div>`, 'modal-lg');
         break;
@@ -207,7 +211,7 @@ function closeM(){$('#mod').style.display='none';}
 function openM(h,cls){const box=$('#modBox');box.className='modal-box'+(cls?' '+cls:'');box.innerHTML=h;$('#mod').style.display='flex';setTimeout(()=>{const f=$('#modBox input:not([type=hidden]):not([disabled])');if(f)f.focus();},100);}
 
 function showLoading(el){if(typeof el==='string')el=$(el);if(el)el.innerHTML='<div class="loading">불러오는 중...</div>';}
-function showInlineErr(msg){const box=$('#modBox');if(!box)return;let e=box.querySelector('.inline-err');if(!e){e=document.createElement('div');e.className='inline-err';box.prepend(e);}e.innerHTML=`<div class="info-box err" style="margin-bottom:12px">${msg}</div>`;setTimeout(()=>{if(e)e.innerHTML='';},3000);}
+function showInlineErr(msg){const box=$('#modBox');if(!box)return;if($('#mod').style.display!=='flex'){const t=document.createElement('div');t.innerHTML=msg;alert(t.textContent);return;}box.scrollTop=0;let e=box.querySelector('.inline-err');if(!e){e=document.createElement('div');e.className='inline-err';box.prepend(e);}e.innerHTML=`<div class="info-box err" style="margin-bottom:12px">${msg}</div>`;setTimeout(()=>{if(e)e.innerHTML='';},8000);}
 
 function validate(rules){let ok=true;$$('.error').forEach(e=>e.classList.remove('error'));$$('.error-msg').forEach(e=>e.remove());
   for(const{id,label,type,min,max}of rules){const el=$('#'+id);if(!el)continue;let val=el.value,err='';
@@ -221,11 +225,13 @@ if(window.Chart){Chart.defaults.font.family="'IBM Plex Sans KR','Malgun Gothic',
 let _ch=[];function destroyCharts(){_ch.forEach(c=>c.destroy());_ch=[];}
 function makeChart(id,cfg){const c=document.getElementById(id);if(!c)return;const ch=new Chart(c,cfg);_ch.push(ch);return ch;}
 
-function renderPager(total,cur,fn){const tp=Math.ceil(total/PG);if(tp<=1)return `<div class="pager"><span>${fN(total)}건</span></div>`;
+// 이미 불러온 목록을 페이지로 나눕니다. 지워서 줄어든 경우에는 마지막 페이지를 표시합니다.
+function pageOf(list,pg,size=PG){const cur=Math.min(Math.max(pg||1,1),Math.max(Math.ceil(list.length/size),1));return {cur,rows:list.slice((cur-1)*size,cur*size)};}
+function renderPager(total,cur,fn,size=PG){const tp=Math.ceil(total/size);if(tp<=1)return `<div class="pager"><span>${fN(total)}건</span></div>`;
   let h='<div class="pager">';h+=`<button ${cur<=1?'disabled':''} onclick="${fn}(1)">«</button><button ${cur<=1?'disabled':''} onclick="${fn}(${cur-1})">‹</button>`;
   const s=Math.max(1,cur-2),e=Math.min(tp,cur+2);for(let i=s;i<=e;i++)h+=`<button class="${i===cur?'active':''}" onclick="${fn}(${i})">${i}</button>`;
   h+=`<button ${cur>=tp?'disabled':''} onclick="${fn}(${cur+1})">›</button><button ${cur>=tp?'disabled':''} onclick="${fn}(${tp})">»</button>`;
-  h+=`<span>${fN(total)}건 중 ${(cur-1)*PG+1}-${Math.min(cur*PG,total)}</span></div>`;return h;}
+  h+=`<span>${fN(total)}건 중 ${(cur-1)*size+1}-${Math.min(cur*size,total)}</span></div>`;return h;}
 
 // Autocomplete helper — creates a dropdown list below an input
 function setupAutocomplete(inputId, getData, onSelect) {
@@ -271,9 +277,9 @@ document.addEventListener('keydown',e=>{if($('#mod').style.display==='flex'&&e.k
 
 // ============================================================
 // 현황 (첫 화면)
-// 매출과 지출은 HST를 뺀 금액입니다. HST는 '받은 HST / 낸 HST'로 따로 보여 줍니다.
+// 매출과 지출은 HST를 뺀 금액입니다. HST는 '매출 HST / 매입 HST'로 따로 표시합니다.
 // ============================================================
-const PERIODS=[['w','이번 주'],['m','이번 달'],['y','올해'],['c','직접 고르기']];
+const PERIODS=[['w','이번 주'],['m','이번 달'],['y','올해'],['c','기간 지정']];
 // 기간과, 비교할 지난 기간(같은 날짜까지)을 정합니다.
 function dashRange(k){
   const n=new Date(),d=(y,m,x)=>ymd(new Date(y,m,x)),Y=n.getFullYear(),M=n.getMonth(),D=n.getDate();
@@ -297,28 +303,31 @@ function dueText(d){
   if(!d)return {late:false,n:null,text:'날짜 미정'};
   const a=new Date(d+'T12:00:00'),n=Math.round((a-new Date(today()+'T12:00:00'))/86400000);
   const day=`${a.getMonth()+1}월 ${a.getDate()}일 (${'일월화수목금토'[a.getDay()]})`;
-  return {late:n<0,n,text:n<0?`${day}, ${-n}일 늦음`:n===0?`오늘, ${day}`:n===1?`내일, ${day}`:day};
+  return {late:n<0,n,text:n<0?`${day}, ${-n}일 지연`:n===0?`오늘, ${day}`:n===1?`내일, ${day}`:day};
 }
-// 배달할 주문과 이번에 만들 것: 아직 배달하지 않은 주문의 제품별 수량에서 만들어 둔 재고를 뺍니다.
+// 미배달 주문과 생산 계획: 아직 배달하지 않은 주문의 제품별 수량에서 현재고를 뺍니다.
 // 범위를 좁혀도 늦은 배달과 날짜 미정 주문은 항상 넣습니다.
 const MK=[['0','오늘까지'],['7','7일 안'],['all','전체']];
+let _mkPg=1;window.dashMkPg=pg=>{_mkPg=pg;drawMake();};
 let _mk='all',_mkData={rows:[],stock:[]};
-window.dashMake=k=>{_mk=k;drawMake();};
-const itemText=l=>l.map(i=>esc(i.pname)+' '+esc(fQ(i.qty))).join(', ');
+window.dashMake=k=>{_mk=k;_mkPg=1;drawMake();};
+const itemText=l=>l.map(i=>esc(i.pname)+' × '+esc(fQ(i.qty))).join(', ');
 function drawMake(){const box=$('#dashMk');if(!box)return;
   const orders=[],byId={};
   for(const r of _mkData.rows){let o=byId[r.id];if(!o){o=byId[r.id]={id:r.id,cn:r.cn,cnote:r.cnote,due:dueText(r.dd),items:[]};orders.push(o);}if(r.pname)o.items.push(r);}
   const inR=orders.filter(o=>_mk==='all'||o.due.n===null||o.due.n<=Number(_mk)),out=orders.length-inR.length;
   const need={};
   for(const o of inR)for(const i of o.items){const k=i.cat||'x'+i.pname,s=_mkData.stock.find(x=>x.id===i.cat);
-    const n=need[k]=need[k]||{name:s?s.name:i.pname,unit:s?s.unit:'',q:0,have:s?s.on_hand:0};n.q+=Number(i.qty);}
+    const n=need[k]=need[k]||{name:s?s.name:i.pname,unit:s?s.unit:'',q:0,have:s?s.on_hand:0,by:{}};n.q+=Number(i.sq??i.qty);if(i.pu)n.by[i.pu]=(n.by[i.pu]||0)+Number(i.qty);}
+  const packs=n=>Object.keys(n.by).sort((a,b)=>UNITS.indexOf(a)-UNITS.indexOf(b)).map(u=>esc(u)+' × '+esc(fQ(n.by[u]))).join(', ');
   const list=Object.values(need).map(n=>({...n,make:Math.max(Math.round((n.q-n.have)*1000)/1000,0)})).sort((a,b)=>(b.make>0)-(a.make>0)||a.name.localeCompare(b.name));
+  const P=pageOf(inR,_mkPg,8);_mkPg=P.cur;
   const seg=`<div class="seg" role="group" aria-label="배달 예정일 범위">${MK.map(([k,l])=>`<button class="${_mk===k?'on':''}" onclick="dashMake('${k}')">${l}</button>`).join('')}</div>`;
-  box.innerHTML=`<section class="panel"><div class="ph"><h3>이번에 만들 것</h3>${seg}</div>
-      ${list.length?`<table class="plain"><tr><th>제품</th><th class="r">배달할 수량</th><th class="r">만들어 둔 재고</th><th class="r">만들 수량</th></tr>${list.map(n=>`<tr><td class="text-bold">${esc(n.name)}</td><td class="r">${esc(fQ(n.q,n.unit))}</td><td class="r">${esc(fQ(n.have,n.unit))}</td><td class="r">${n.make>0?`<b class="mk">${esc(fQ(n.make,n.unit))}</b>`:'<span class="text-green">재고로 충분</span>'}</td></tr>`).join('')}</table>`:'<p class="empty">배달할 주문이 없습니다.</p>'}
-      ${out?`<div class="hint">배달 예정일이 더 뒤인 주문 ${fN(out)}건은 넣지 않았습니다.</div>`:''}<div style="margin-top:8px"><a href="#" onclick="event.preventDefault();nav('catalog')">만든 수량 입력하기</a></div></section>
-    <section class="panel"><div class="ph"><h3>배달할 주문 ${fN(inR.length)}건</h3></div>
-      <div class="dlist">${inR.length?inR.map(o=>`<button class="drow" onclick="viewPO(${o.id})"><span class="dd ${o.due.late?'text-red':''}">${esc(o.due.text)}</span><span><b>${esc(o.cn||'(거래처 없음)')}</b> ${itemText(o.items)}${o.cnote?`<span class="note-tag dn">${esc(o.cnote)}</span>`:''}</span></button>`).join(''):'<p class="empty">배달할 주문이 없습니다.</p>'}</div></section>`;
+  box.innerHTML=`<section class="panel"><div class="ph"><h3>생산 계획</h3>${seg}</div>
+      ${list.length?`<table class="plain"><tr><th>제품</th><th class="r">출고 예정</th><th class="r">현재고</th><th class="r">생산 필요</th></tr>${list.map(n=>`<tr><td><b>${esc(n.name)}</b><div class="muted">${packs(n)}</div></td><td class="r">${esc(fQ(n.q,n.unit))}</td><td class="r">${esc(fQ(n.have,n.unit))}</td><td class="r">${n.make>0?`<b class="mk">${esc(fQ(n.make,n.unit))}</b>`:'<span class="text-green">재고 충분</span>'}</td></tr>`).join('')}</table>`:'<p class="empty">미배달 주문이 없습니다.</p>'}
+      ${out?`<div class="hint">이후 배달 예정 주문 ${fN(out)}건은 제외했습니다.</div>`:''}<div style="margin-top:8px"><a href="#" onclick="event.preventDefault();nav('catalog')">생산 입고 등록</a></div></section>
+    <section class="panel"><div class="ph"><h3>미배달 주문 ${fN(inR.length)}건</h3><a href="#" onclick="event.preventDefault();nav('delivery')">배달 목록 보기</a></div>
+      <div class="dlist">${inR.length?P.rows.map(o=>`<button class="drow" onclick="viewPO(${o.id})"><span class="dd ${o.due.late?'text-red':''}">${esc(o.due.text)}</span><span><b>${esc(o.cn||'(거래처 없음)')}</b> ${itemText(o.items)}${o.cnote?`<span class="note-tag dn">${esc(o.cnote)}</span>`:''}</span></button>`).join(''):'<p class="empty">미배달 주문이 없습니다.</p>'}</div>${inR.length>8?renderPager(inR.length,P.cur,'dashMkPg',8):''}</section>`;
 }
 
 window.refreshDash=async()=>{const box=$('#dashC');if(!box)return;destroyCharts();
@@ -331,11 +340,11 @@ window.refreshDash=async()=>{const box=$('#dashC');if(!box)return;destroyCharts(
     apiQuery("SELECT customer_id as cid,order_date as d,total-paid_amount as rem FROM purchase_orders WHERE "+ACT_PO+" AND payment_status IN ('Unpaid','Partial') AND total-paid_amount>0.004"),
     apiQuery("SELECT SUBSTR(order_date,1,7) as m,SUM(total-tax_hst) as s FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY SUBSTR(order_date,1,7)",[m0,today()]),
     apiQuery("SELECT SUBSTR(date,1,7) as m,SUM(amount) as s FROM expenses WHERE date>=? AND date<=? GROUP BY SUBSTR(date,1,7)",[m0,today()]),
-    apiQuery("SELECT pi.product_name as name,SUM(pi.qty) as q,SUM(pi.total) as a FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.order_date>=? AND po.order_date<=? GROUP BY pi.product_name ORDER BY a DESC LIMIT 6",[R.from,R.to]),
+    apiQuery("SELECT pi.product_name as name,SUM(pi.qty) as q,SUM(CASE WHEN po.subtotal<>0 THEN pi.total*1.0*(po.total-po.tax_hst)/po.subtotal ELSE pi.total END) as a FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.order_date>=? AND po.order_date<=? AND pi.product_name<>'금액 환불' GROUP BY pi.product_name ORDER BY a DESC LIMIT 6",[R.from,R.to]),
     apiQuery("SELECT c.id,c.name,SUM(po.total-po.tax_hst) as s FROM purchase_orders po JOIN customers c ON c.id=po.customer_id WHERE "+ACT_PO_A+" AND po.order_date>=? AND po.order_date<=? GROUP BY c.id,c.name ORDER BY s DESC LIMIT 6",[R.from,R.to]),
     loadStock(),
     apiQuery("SELECT COUNT(*) as c FROM expense_drafts WHERE status='pending'"),
-    apiQuery("SELECT po.id,COALESCE(po.delivery_date,'') as dd,c.name as cn,c.note as cnote,pi.catalog_id as cat,pi.product_name as pname,pi.qty FROM purchase_orders po LEFT JOIN customers c ON c.id=po.customer_id LEFT JOIN po_items pi ON pi.po_id=po.id WHERE COALESCE(po.delivered,0)=0 AND "+ACT_PO_A+" ORDER BY CASE WHEN COALESCE(po.delivery_date,'')='' THEN 1 ELSE 0 END,po.delivery_date,po.id,pi.id")]);
+    apiQuery("SELECT po.id,COALESCE(po.delivery_date,'') as dd,c.name as cn,c.note as cnote,pi.catalog_id as cat,pi.product_name as pname,pi.qty,pi.stock_qty as sq,pi.unit as pu FROM purchase_orders po LEFT JOIN customers c ON c.id=po.customer_id LEFT JOIN po_items pi ON pi.po_id=po.id WHERE COALESCE(po.delivered,0)=0 AND "+ACT_PO_A+" ORDER BY CASE WHEN COALESCE(po.delivery_date,'')='' THEN 1 ELSE 0 END,po.delivery_date,po.id,pi.id")]);
   _mkData={rows:und.data||[],stock};
   if(!$('#dashC'))return;
   const cmp=(a,b)=>{if(!R.pf)return `${esc(R.from)} ~ ${esc(R.to)}`;if(!(b>0))return R.prev+' 자료가 없습니다';const p=Math.round((a-b)/b*100);return p===0?R.prev+' 같은 기간과 같음':`${R.prev} 같은 기간보다 ${Math.abs(p)}% ${p>0?'증가':'감소'}`;};
@@ -350,26 +359,26 @@ window.refreshDash=async()=>{const box=$('#dashC');if(!box)return;destroyCharts(
     <div class="kpis">
       ${kpi('매출 (HST 제외)',fC(rev.s),cmp(rev.s,prev?.s),'','po')}
       ${kpi('지출 (HST 제외)',fC(exp.s),cmp(exp.s,pexp?.s),'','expense')}
-      ${kpi('남은 돈',fC(net),R.pf?`${R.prev} 같은 기간 ${fC(pnet)}`:'매출에서 지출을 뺀 금액','accent','taxReport')}
-      ${kpi('받을 돈',fC(dueSum),`거래처 ${fN(new Set(dues.map(x=>x.cid)).size)}곳, 주문 ${fN(dues.length)}건`,dueSum>0?'owed':'','receivable')}
+      ${kpi('순이익',fC(net),R.pf?`${R.prev} 같은 기간 ${fC(pnet)}`:'매출 − 지출, HST 제외','accent','taxReport')}
+      ${kpi('미수금',fC(dueSum),`거래처 ${fN(new Set(dues.map(x=>x.cid)).size)}곳, 주문 ${fN(dues.length)}건`,dueSum>0?'owed':'','receivable')}
     </div>
-    ${pend?`<div class="info-box warn">확인을 기다리는 영수증이 ${fN(pend)}장 있습니다. <button class="act-btn" onclick="nav('expense');setTimeout(()=>openAiReceipts(),300)">확인하기</button></div>`:''}
+    ${pend?`<div class="info-box warn">확인 대기 중인 영수증이 ${fN(pend)}장 있습니다. <button class="act-btn" onclick="nav('expense');setTimeout(()=>openAiReceipts(),300)">확인하기</button></div>`:''}
     <div class="g11" id="dashMk" style="margin-bottom:16px"></div>
     <div class="g21">
       <section class="panel"><h3>월별 매출과 지출 <small>최근 6개월, HST 제외</small></h3><div style="height:300px"><canvas id="chMo"></canvas></div></section>
       <div class="col">
-        <section class="panel"><h3>받을 돈 ${fC(dueSum)}</h3>
+        <section class="panel"><h3>미수금 ${fC(dueSum)}</h3>
           ${dueSum>0?`<div class="stack">${g.map((v,i)=>v>0?`<i style="flex:${v};background:${['#A9B8F5','#F0A35E','#D9480F'][i]}"></i>`:'').join('')}</div>`:''}
           <div class="kvrow"><span>7일 이내</span><b>${fC(g[0])}</b></div><div class="kvrow"><span>8일에서 30일</span><b>${fC(g[1])}</b></div><div class="kvrow"><span>30일 넘음</span><b class="${g[2]>0?'text-red':''}">${fC(g[2])}</b></div></section>
-        <section class="panel"><h3>HST <small>매출과 지출에 들어 있지 않습니다</small></h3>
-          <div class="kvrow"><span>손님에게 받은 HST</span><b>${fC(rev.h)}</b></div><div class="kvrow"><span>물건 살 때 낸 HST</span><b>${fC(exp.h)}</b></div></section>
+        <section class="panel"><h3>HST <small>매출 및 지출 금액과 별도 집계</small></h3>
+          <div class="kvrow"><span>매출 HST (징수액)</span><b>${fC(rev.h)}</b></div><div class="kvrow"><span>매입 HST (지급액)</span><b>${fC(exp.h)}</b></div></section>
       </div>
     </div>
     <div class="g11">
-      <section class="panel"><h3>많이 팔린 제품</h3>
-        ${(top.data||[]).length?`<table class="plain"><tr><th>제품</th><th class="r">수량</th><th class="r">매출</th></tr>${top.data.map(t=>`<tr><td class="text-bold">${esc(t.name)}</td><td class="r">${esc(fQ(t.q))}</td><td class="r">${fC(t.a)}</td></tr>`).join('')}</table>`:'<p class="empty">이 기간에는 주문이 없습니다.</p>'}</section>
-      <section class="panel"><h3>많이 산 거래처</h3>
-        ${(custs.data||[]).length?custs.data.map(c=>`<div class="barrow"><div><a href="#" onclick="event.preventDefault();openCustReport(${c.id})">${esc(c.name)}</a><b>${fC(c.s)}</b></div><i style="width:${Math.round(c.s/maxC*100)}%"></i></div>`).join(''):'<p class="empty">이 기간에는 주문이 없습니다.</p>'}</section>
+      <section class="panel"><h3>판매 상위 제품</h3>
+        ${(top.data||[]).length?`<table class="plain"><tr><th>제품</th><th class="r">수량</th><th class="r">매출</th></tr>${top.data.map(t=>`<tr><td class="text-bold">${esc(t.name)}</td><td class="r">${esc(fQ(t.q))}</td><td class="r">${fC(t.a)}</td></tr>`).join('')}</table>`:'<p class="empty">해당 기간에 주문이 없습니다.</p>'}</section>
+      <section class="panel"><h3>매출 상위 거래처</h3>
+        ${(custs.data||[]).length?custs.data.map(c=>`<div class="barrow"><div><a href="#" onclick="event.preventDefault();openCustReport(${c.id})">${esc(c.name)}</a><b>${fC(c.s)}</b></div><i style="width:${Math.round(c.s/maxC*100)}%"></i></div>`).join(''):'<p class="empty">해당 기간에 주문이 없습니다.</p>'}</section>
     </div>`;
   drawMake();
   const ms=[];for(let i=5;i>=0;i--)ms.push(ymd(new Date(n.getFullYear(),n.getMonth()-i,1)).slice(0,7));
@@ -388,13 +397,13 @@ async function loadCompanyInfo(){destroyCharts();$('#hd').innerText='회사 정�
     <div class="fg"><label>주소</label><input id="ciAddr" value="${esc(ci.address||'')}"></div>
     <div class="fg"><label>연락처</label><input id="ciPhone" value="${esc(ci.contact||'')}"></div>
     <div class="fg"><label>GST/HST 등록번호</label><input id="ciHstNo" value="${esc(ci.hst_number||'')}" placeholder="예: 123456789 RT0001">
-      <div style="font-size:.8em;color:var(--text-muted);margin-top:4px">GST/HST에 등록했다면 입력하세요. 인보이스에 자동으로 찍힙니다. 아직 등록하지 않았다면 비워 두세요.</div></div>
+      <div style="font-size:.8em;color:var(--text-muted);margin-top:4px">GST/HST 등록 사업자인 경우 입력하세요. 인보이스에 자동으로 표시됩니다. 미등록 사업자는 비워 두세요.</div></div>
     <div class="fg"><label>결제 조건 (인보이스에 표시)</label><input id="ciTerms" value="${esc(ci.payment_terms||'')}" placeholder="예: Due on receipt, Net 15, Net 30" list="ciTermsList">
       <datalist id="ciTermsList"><option value="Due on receipt"><option value="Net 7"><option value="Net 15"><option value="Net 30"></datalist>
-      <div style="font-size:.8em;color:var(--text-muted);margin-top:4px">언제까지 돈을 받을지 적습니다. 인보이스는 영어로 나가므로 영어로 적는 것을 권합니다. (Due on receipt = 받는 즉시, Net 15 = 15일 이내)</div></div>
+      <div style="font-size:.8em;color:var(--text-muted);margin-top:4px">대금 지급 기한을 입력합니다. 인보이스는 영문으로 발행되므로 영문 입력을 권장합니다. (Due on receipt = 즉시 지급, Net 15 = 15일 이내)</div></div>
     <div class="fg"><label>메모</label><textarea id="ciNotes">${esc(ci.notes||'')}</textarea></div>
-    <div class="fg"><label>주문에 붙일 HST (%)</label><input type="number" id="ciHST" value="${ci.tax_hst||0}" step="0.01" min="0">
-      <div class="hint">새 주문에 기본으로 들어가고, 주문마다 고칠 수 있습니다. HST를 받지 않으면 0으로 두세요.</div></div>
+    <div class="fg"><label>기본 HST 세율 (%)</label><input type="number" id="ciHST" value="${ci.tax_hst||0}" step="0.01" min="0">
+      <div class="hint">HST 적용 제품에 부과되는 세율이며, 주문별로 수정할 수 있습니다. HST를 징수하지 않는 사업자는 0으로 설정하세요.</div></div>
     <div style="text-align:right;margin-top:20px"><button class="btn" onclick="saveCompanyInfo()" style="padding:12px 30px">저장</button></div>
     <div id="ciMsg"></div>
   </div>
@@ -421,8 +430,8 @@ async function loadCompanyInfo(){destroyCharts();$('#hd').innerText='회사 정�
   </div>
   <div class="card" style="max-width:650px;margin-top:20px">
     <h3 style="font-size:1em;margin-bottom:12px">휴대폰 앱 연결</h3>
-    <div class="info-box" style="font-size:.85em">휴대폰 카메라로 아래 QR 코드를 찍으면 휴대폰 앱이 열리고 Supabase 연결이 자동으로 설정됩니다. 그다음 각자의 이메일과 비밀번호로 로그인하세요.<br>
-      휴대폰에서 영수증을 찍으면 바로 올라가고 인식되며, 확인 대기 목록은 휴대폰과 컴퓨터 어느 쪽에서든 확인하고 저장할 수 있습니다.<br>
+    <div class="info-box" style="font-size:.85em">휴대폰 카메라로 아래 QR 코드를 촬영하면 휴대폰 앱이 열리고 Supabase 연결이 자동으로 설정됩니다. 그다음 각자의 이메일과 비밀번호로 로그인하세요.<br>
+      휴대폰에서 영수증을 촬영하면 바로 업로드되어 인식되며, 확인 대기 목록은 휴대폰과 컴퓨터 어디서나 확인하고 저장할 수 있습니다.<br>
       브라우저 메뉴의 <strong>홈 화면에 추가</strong>를 누르면 앱처럼 쓸 수 있습니다.</div>
     <div style="text-align:center"><button class="btn" id="qrBtn" onclick="showMobileQr()">QR 코드 보기</button><div id="qrBox"></div></div>
   </div>`;
@@ -484,16 +493,53 @@ window.saveGmapSettings=async()=>{
 };
 
 // ============================================================
-// 받을 돈: 거래처별로 안 받은 돈을 모아 보고, 여러 주문을 한 번에 입금합니다.
-// 한 번에 입금하면 오래된 주문부터 남은 돈을 채웁니다. (DB 함수 pay_orders)
+// 배달: 미배달 주문을 예정일 순서로 봅니다. 검색은 날짜와 상관없이 모든 주문에서 찾습니다.
 // ============================================================
-async function loadReceivable(){destroyCharts();$('#hd').innerText='받을 돈';
-  $('#ct').innerHTML=`<div class="info-box">아직 다 받지 못한 주문을 거래처별로 모았습니다. 거래처를 누르면 주문이 펼쳐지고, 고른 주문을 한 번에 입금할 수 있습니다. 오래된 주문부터 채웁니다.</div>
-    <div class="filter-bar"><div class="fg" style="flex:1"><label>검색 (거래처 이름, 전화)</label><input id="rcvSrch" placeholder="거래처 검색" oninput="renderReceivable()"></div></div>
+const DV=[['todo','미배달'],['done','배달 완료'],['all','전체']];
+let _dv={k:'todo',sr:'',pg:1},_dvT=null;
+async function loadDelivery(){destroyCharts();$('#hd').innerText='배달';
+  const gm=(await apiQuery("SELECT gmap_api_key,store_lat FROM company_info WHERE id=1")).data?.[0];
+  $('#hdAct').innerHTML=`${gm&&gm.gmap_api_key&&gm.store_lat?`<button class="btn gray" onclick="openDeliveryOptimizer()">배달 경로 최적화</button>`:''}<button class="btn" onclick="createPO()">새 주문</button>`;
+  $('#ct').innerHTML=`<div class="filter-bar"><div class="seg" id="dvSeg" role="group" aria-label="배달 상태">${DV.map(([k,l])=>`<button data-k="${k}" class="${_dv.k===k?'on':''}" onclick="dvKind('${k}')">${l}</button>`).join('')}</div>
+      <div class="fg" style="flex:1"><input id="dvSrch" aria-label="배달 검색" placeholder="이름, 전화, 주소, 주문 번호로 검색" value="${esc(_dv.sr)}" autocomplete="off" oninput="dvSearch()"></div></div>
+    <div id="dvT"><div class="loading">불러오는 중...</div></div>`;
+  refreshDelivery(1);}
+window.dvKind=k=>{_dv.k=k;$$('#dvSeg button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));refreshDelivery(1);};
+window.dvSearch=()=>{clearTimeout(_dvT);_dvT=setTimeout(()=>refreshDelivery(1),250);};
+window.refreshDelivery=async(pg)=>{if(!$('#dvT'))return;_dv.pg=pg||1;_dv.sr=$('#dvSrch').value.trim();
+  let w=ACT_PO_A+" AND COALESCE(po.kind,'sale')<>'refund'",p=[];const sr=_dv.sr;
+  if(_dv.k!=='all')w+=" AND COALESCE(po.delivered,0)="+(_dv.k==='done'?1:0);
+  if(sr){const no=/^#?\d{1,9}$/.test(sr)?Number(sr.replace('#','')):0;w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR LOWER(c.address) LIKE LOWER(?) OR po.id=?)";p.push('%'+sr+'%','%'+sr+'%','%'+sr+'%',no);}
+  const ord=_dv.k==='todo'?"CASE WHEN COALESCE(po.delivery_date,'')='' THEN 1 ELSE 0 END,po.delivery_date,po.id":"CASE WHEN COALESCE(po.delivery_date,'')='' THEN po.order_date ELSE po.delivery_date END DESC,po.id DESC";
+  const tot=(await apiQuery(`SELECT COUNT(*) as n FROM purchase_orders po LEFT JOIN customers c ON c.id=po.customer_id WHERE ${w}`,p)).data?.[0]?.n||0;
+  _dv.pg=Math.min(_dv.pg,Math.max(Math.ceil(tot/PG),1));
+  const off=(_dv.pg-1)*PG,orderBy=ord;
+  const rows=(await apiQuery(`SELECT po.id,po.delivery_date,po.order_date,po.total,po.paid_amount,po.delivered,po.note,c.name as cn,c.phone,c.address,c.note as cnote FROM purchase_orders po LEFT JOIN customers c ON c.id=po.customer_id WHERE ${w} ORDER BY ${orderBy} LIMIT ${PG} OFFSET ${off}`,p)).data||[];
+  const by={},poIds=rows.map(r=>r.id);
+  if(rows.length)for(const i of (await apiQuery(`SELECT po_id,product_name as pname,qty FROM po_items WHERE po_id IN (${poIds.join(',')}) ORDER BY id`)).data||[])(by[i.po_id]=by[i.po_id]||[]).push(i);
+  if(!$('#dvT'))return;
+  $('#dvT').innerHTML=`<table class="list"><tr><th>배달 예정일</th><th>거래처</th><th>주소, 전화</th><th>품목</th><th class="r">잔액</th><th></th></tr>
+    ${rows.map(o=>{const rem=r2(Math.max(o.total-o.paid_amount,0)),due=dueText(o.delivery_date);return `<tr onclick="viewPO(${o.id})">
+      <td class="text-bold ${due.late&&!o.delivered?'text-red':''}">${esc(o.delivered?o.delivery_date||'-':due.text)}</td>
+      <td><b>${esc(o.cn||'(거래처 없음)')}</b> <span class="muted">주문 ${o.id}</span>${o.cnote?`<div class="note-tag">${esc(o.cnote)}</div>`:''}${o.note?`<div class="muted">${esc(o.note)}</div>`:''}</td>
+      <td>${esc(o.address||'-')}<div class="muted">${esc(o.phone||'')}</div></td><td>${itemText(by[o.id]||[])}</td>
+      <td class="r">${rem>0?`<b class="text-red">${fC(rem)}</b>`:'<span class="muted">완납</span>'}</td>
+      <td class="acts" onclick="event.stopPropagation()">${rem>0?`<button class="act-btn" onclick="togglePayStatus(${o.id})">입금</button>`:''}<button class="act-btn ${o.delivered?'done':'pri'}" onclick="toggleDelivered(${o.id},${o.delivered?1:0})" title="${o.delivered?'누르면 배달 완료를 취소합니다.':''}">${o.delivered?'✓ 배달 완료':'배달 완료'}</button></td></tr>`;}).join('')
+      ||`<tr><td colspan="6" class="empty">${sr?'검색 결과가 없습니다.':'미배달 주문이 없습니다.'}</td></tr>`}</table>${renderPager(tot,_dv.pg,'refreshDelivery')}`;
+};
+
+// ============================================================
+// 미수금: 거래처별로 미수금을 모아 보고, 여러 주문을 한 번에 입금합니다.
+// 한 번에 입금하면 오래된 주문부터 순서대로 충당됩니다. (DB 함수 pay_orders)
+// ============================================================
+async function loadReceivable(){destroyCharts();$('#hd').innerText='미수금';
+  $('#ct').innerHTML=`<div class="info-box">거래처별 미수금 현황입니다. 거래처를 누르면 주문 내역이 표시되고, 선택한 주문을 일괄 입금 처리할 수 있습니다. 입금액은 오래된 주문부터 충당됩니다.</div>
+    <div class="filter-bar"><div class="fg" style="flex:1"><label>검색 (거래처 이름, 전화)</label><input id="rcvSrch" placeholder="거래처 검색" oninput="renderReceivable(1)"></div></div>
     <div id="rcvSum"></div><div id="rcvList"><div class="loading">불러오는 중...</div></div>`;
   renderReceivable();}
 const _rcvOpen=new Set();
-window.renderReceivable=async()=>{
+let _rcvPg=1;
+window.renderReceivable=async(pg)=>{if(pg)_rcvPg=pg;
   const box=$('#rcvList');if(!box)return;
   const s=$('#rcvSrch')?.value.trim()||'';
   let w="po.payment_status IN ('Unpaid','Partial') AND po.total-po.paid_amount>0.004",p=[];
@@ -505,41 +551,42 @@ window.renderReceivable=async()=>{
   groups.sort((a,b)=>a.oldest.localeCompare(b.oldest));
   const total=Math.round(groups.reduce((t,g)=>t+g.owed,0)*100)/100;
   const days=d=>{const n=Math.floor((new Date(today())-new Date(d))/86400000);return n<=0?'오늘':n+'일 전';};
-  $('#rcvSum').innerHTML=`<div class="summary-row"><div class="summary-item"><div class="label">받을 돈 합계</div><div class="value text-red">${fC(total)}</div></div><div class="summary-item"><div class="label">거래처</div><div class="value">${fN(groups.length)}곳</div></div><div class="summary-item"><div class="label">주문</div><div class="value">${fN(rows.length)}건</div></div></div>`;
-  if(!groups.length){box.innerHTML='<div class="info-box success">받을 돈이 없습니다.</div>';return;}
-  box.innerHTML=groups.map(g=>{const open=_rcvOpen.has(g.cid);return `<div class="rcv-card">
+  $('#rcvSum').innerHTML=`<div class="summary-row"><div class="summary-item"><div class="label">미수금 합계</div><div class="value text-red">${fC(total)}</div></div><div class="summary-item"><div class="label">거래처</div><div class="value">${fN(groups.length)}곳</div></div><div class="summary-item"><div class="label">주문</div><div class="value">${fN(rows.length)}건</div></div></div>`;
+  if(!groups.length){box.innerHTML='<div class="info-box success">미수금이 없습니다.</div>';return;}
+  const P=pageOf(groups,_rcvPg);_rcvPg=P.cur;
+  box.innerHTML=P.rows.map(g=>{const open=_rcvOpen.has(g.cid);return `<div class="rcv-card">
     <div class="rcv-head" onclick="rcvToggle(${g.cid})">
       <div><span class="text-bold">${esc(g.name)}</span> <span style="color:var(--text-muted);font-size:.85em">${esc(g.phone||'')}</span>
         <div style="font-size:.82em;color:var(--text-muted)">주문 ${g.orders.length}건 · 가장 오래된 주문 ${esc(g.oldest)} (${days(g.oldest)})</div></div>
       <div style="text-align:right"><div class="rcv-owed">${fC(g.owed)}</div><div style="font-size:.8em;color:var(--text-muted)">${open?'▲ 접기':'▼ 펼치기'}</div></div>
     </div>
     ${open?`<div class="rcv-body">
-      <table><tr><th style="width:30px"><input type="checkbox" checked onchange="rcvAll(${g.cid},this.checked)"></th><th>주문</th><th>주문일</th><th>배달일</th><th>합계</th><th>받은 돈</th><th>남은 돈</th></tr>
+      <table><tr><th style="width:30px"><input type="checkbox" checked onchange="rcvAll(${g.cid},this.checked)"></th><th>주문</th><th>주문일</th><th>배달일</th><th>합계</th><th>입금액</th><th>잔액</th></tr>
       ${g.orders.map(o=>`<tr><td><input type="checkbox" class="rcvChk${g.cid}" value="${o.id}" data-rem="${o.rem}" checked onchange="rcvSum(${g.cid})"></td><td><a href="#" onclick="event.preventDefault();viewPO(${o.id})">${o.id}</a></td><td>${esc(o.order_date)}</td><td>${esc(o.delivery_date||'-')}</td><td>${fC(o.total)}</td><td>${fC(o.paid_amount)}</td><td class="text-red text-bold">${fC(o.rem)}</td></tr>`).join('')}</table>
       <div class="rcv-pay">
-        <div class="fg" style="margin:0"><label>받은 금액 ($)</label><input type="number" id="rcvAmt${g.cid}" value="${g.owed.toFixed(2)}" step="0.01" min="0" style="width:130px"></div>
+        <div class="fg" style="margin:0"><label>입금액 ($)</label><input type="number" id="rcvAmt${g.cid}" value="${g.owed.toFixed(2)}" step="0.01" min="0" style="width:130px"></div>
         <div class="fg" style="margin:0"><label>날짜</label><input type="date" id="rcvDate${g.cid}" value="${today()}"></div>
-        <div class="fg" style="margin:0;flex:1"><label>메모 (선택)</label><input id="rcvNote${g.cid}" placeholder="예: 12월분 한 번에"></div>
-        ${PAY_METHODS.map((m,i)=>`<button class="btn ${i?'navy':''}" onclick="rcvPay(${g.cid},'${m}')">${m}${i?'로':'으로'} 받음</button>`).join('')}
+        <div class="fg" style="margin:0;flex:1"><label>메모 (선택)</label><input id="rcvNote${g.cid}" placeholder="예: 12월분 일괄 입금"></div>
+        ${PAY_METHODS.map((m,i)=>`<button class="btn ${i?'navy':''}" onclick="rcvPay(${g.cid},'${m}')">${m} 수금</button>`).join('')}
       </div></div>`:''}
-  </div>`;}).join('');
+  </div>`;}).join('')+renderPager(groups.length,P.cur,'renderReceivable');
 };
 window.rcvToggle=cid=>{if(_rcvOpen.has(cid))_rcvOpen.delete(cid);else _rcvOpen.add(cid);renderReceivable();};
 window.rcvAll=(cid,on)=>{$$('.rcvChk'+cid).forEach(c=>c.checked=on);rcvSum(cid);};
-// 고른 주문의 남은 돈 합계를 금액 칸에 넣습니다.
+// 고른 주문의 잔액 합계를 금액 칸에 넣습니다.
 window.rcvSum=cid=>{const t=[...$$('.rcvChk'+cid)].filter(c=>c.checked).reduce((s,c)=>s+Number(c.dataset.rem),0);const a=$('#rcvAmt'+cid);if(a)a.value=(Math.round(t*100)/100).toFixed(2);};
 window.rcvPay=async(cid,method)=>{
   const ids=[...$$('.rcvChk'+cid)].filter(c=>c.checked).map(c=>Number(c.value));
-  if(!ids.length){alert('입금할 주문을 고르세요.');return;}
+  if(!ids.length){alert('입금할 주문을 선택하세요.');return;}
   const amt=Math.round((parseFloat($('#rcvAmt'+cid).value)||0)*100)/100;
-  if(amt<=0){alert('받은 금액을 입력하세요.');return;}
+  if(amt<=0){alert('입금액을 입력하세요.');return;}
   const owed=Math.round([...$$('.rcvChk'+cid)].filter(c=>c.checked).reduce((s,c)=>s+Number(c.dataset.rem),0)*100)/100;
-  if(amt-owed>0.004&&!confirm(`고른 주문의 남은 돈은 ${fC(owed)}인데 ${fC(amt)}를 입력하셨습니다.\n${fC(Math.round((amt-owed)*100)/100)}는 가장 최근 주문에 더 받은 것으로 기록됩니다. 이대로 저장할까요?`))return;
+  if(amt-owed>0.004&&!confirm(`선택한 주문의 잔액은 ${fC(owed)}인데 ${fC(amt)}를 입력했습니다.\n${fC(Math.round((amt-owed)*100)/100)}는 가장 최근 주문의 초과 입금으로 기록됩니다. 저장하시겠습니까?`))return;
   const r=await api.payOrders(ids,amt,$('#rcvDate'+cid).value,payNote(method,$('#rcvNote'+cid).value));
-  if(!r.ok){alert('입금하지 못했습니다.\n'+(r.error||''));return;}
+  if(!r.ok){alert('입금을 처리하지 못했습니다.\n'+(r.error||''));return;}
   renderReceivable();
   const pays=r.payments||[];
-  showUndo(`${method} ${fC(amt)}을 주문 ${new Set(pays.map(x=>x.po_id)).size}건에 나눠 기록했습니다.`,async()=>{
+  showUndo(`${method} ${fC(amt)}을 주문 ${new Set(pays.map(x=>x.po_id)).size}건에 배분하여 입금 처리했습니다.`,async()=>{
     for(const x of pays){const d=await api.deletePayment(x.po_id,x.log_id);if(!d.ok)return d;}
     return {ok:true};
   });
@@ -554,7 +601,7 @@ async function loadCust(){destroyCharts();$('#hd').innerText='거래처';
   $('#hdAct').innerHTML=`<button class="btn" onclick="addCust()">거래처 추가</button>`;
   $('#ct').innerHTML=`<div class="filter-bar">
       <div class="fg" style="flex:1"><label>검색 (이름, 전화, 주소)</label><input id="custSrch" placeholder="거래처 검색" oninput="renderCusts()"></div>
-      <div class="fg" style="justify-content:flex-end"><label class="chk"><input type="checkbox" id="custHidF" onchange="renderCusts()"> 숨긴 거래처도 보기</label></div>
+      <div class="fg" style="justify-content:flex-end"><label class="chk"><input type="checkbox" id="custHidF" onchange="renderCusts()"> 숨김 거래처 포함</label></div>
     </div>
     <div id="cuT"><div class="loading">불러오는 중...</div></div>`;renderCusts(1);}
 let _custPg=1;
@@ -566,20 +613,20 @@ window.renderCusts=async(pg)=>{const box=$('#cuT');if(!box)return;_custPg=pg||1;
   const tot=(await apiQuery(`SELECT COUNT(*) as c FROM customers c WHERE ${w}`,p)).data[0]?.c||0;
   const off=(_custPg-1)*PG;
   const cs=(await apiQuery(`SELECT c.* FROM customers c WHERE ${w} ORDER BY c.name LIMIT ${PG} OFFSET ${off}`,p)).data;
-  box.innerHTML=`<table><tr><th>이름</th><th>전화</th><th>주소</th><th>노트</th><th></th></tr>
+  box.innerHTML=`<table><tr><th>이름</th><th>전화</th><th>주소</th><th>특이사항</th><th></th></tr>
     ${cs.length===0?'<tr><td colspan="5" class="empty">거래처가 없습니다.</td></tr>':''}
     ${cs.map(c=>`<tr${c.active?'':' style="opacity:.55"'}>
       <td class="text-bold">${esc(c.name)}${c.active?'':' <span class="badge">숨김</span>'}</td>
       <td>${esc(c.phone||'-')}</td>
       <td>${esc(c.address||'-')}</td>
       <td>${c.note?`<span class="note-tag">${esc(c.note)}</span>`:'-'}</td>
-      <td class="acts"><button class="act-btn" onclick="openCustReport(${c.id})">리포트</button><button class="act-btn" onclick="editCust(${c.id})">수정</button>${c.active?`<button class="act-btn" onclick="setCustActive(${c.id},0)" title="목록과 주문 입력에서 숨깁니다. 주문 기록은 그대로 남습니다.">숨기기</button>`:`<button class="act-btn" onclick="setCustActive(${c.id},1)">다시 보이기</button>`}<button class="act-btn del" onclick="delCust(${c.id})">삭제</button></td>
+      <td class="acts"><button class="act-btn" onclick="openCustReport(${c.id})">리포트</button><button class="act-btn" onclick="editCust(${c.id})">수정</button>${c.active?`<button class="act-btn" onclick="setCustActive(${c.id},0)" title="목록과 주문 등록 화면에서 숨깁니다. 주문 이력은 유지됩니다.">숨기기</button>`:`<button class="act-btn" onclick="setCustActive(${c.id},1)">숨김 해제</button>`}<button class="act-btn del" onclick="delCust(${c.id})">삭제</button></td>
     </tr>`).join('')}</table>${renderPager(tot,_custPg,'renderCusts')}`;
 };
 const custForm=c=>`<div class="fg"><label>이름 *</label><input id="cuN" value="${esc(c.base_name||c.name||'')}"></div>
     <div class="fg"><label>전화</label><input id="cuP" value="${esc(c.phone||'')}"></div>
     <div class="fg"><label>주소</label><input id="cuA" value="${esc(c.address||'')}"></div>
-    <div class="fg"><label>노트</label><textarea id="cuNote" placeholder="예: 땅콩 알레르기, 맵지 않게">${esc(c.note||'')}</textarea><div class="hint">이 거래처의 주문을 넣을 때 알림으로 뜹니다. 인보이스에는 찍히지 않습니다.</div></div>`;
+    <div class="fg"><label>특이사항</label><textarea id="cuNote" placeholder="예: 땅콩 알레르기, 맵지 않게">${esc(c.note||'')}</textarea><div class="hint">주문 등록 시 알림으로 표시되며, 인보이스에는 표시되지 않습니다.</div></div>`;
 window.addCust=()=>openM(`<h3>거래처 추가</h3>${custForm({})}
     <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button><button class="btn" onclick="saveCust()">저장</button></div>`);
 window.saveCust=async()=>{
@@ -588,7 +635,7 @@ window.saveCust=async()=>{
   let r=await api.addCustomer(d);
   if(r.ok&&r.needConfirm){
     const same=r.same.map(x=>[x.name,x.phone,x.address].filter(Boolean).join(', ')).join('\n');
-    if(!confirm('같은 이름의 거래처가 이미 있습니다.\n\n'+same+'\n\n다른 분이면 이름 뒤에 A, B, C를 붙여 구분합니다. 새로 등록할까요?'))return;
+    if(!confirm('같은 이름의 거래처가 이미 있습니다.\n\n'+same+'\n\n별도의 거래처인 경우 이름 뒤에 A, B, C를 붙여 구분합니다. 신규 등록하시겠습니까?'))return;
     r=await api.addCustomer({...d,confirm:true});
   }
   if(!r.ok){showInlineErr('저장하지 못했습니다: '+esc(r.error||'알 수 없는 오류'));return;}
@@ -596,9 +643,9 @@ window.saveCust=async()=>{
 };
 window.editCust=async(id)=>{
   const c=(await apiQuery("SELECT * FROM customers WHERE id=?",[id])).data[0];
-  if(!c){alert('거래처를 찾지 못했습니다. (다른 곳에서 지웠을 수 있습니다)');return;}
+  if(!c){alert('거래처를 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)');return;}
   openM(`<h3>거래처 수정</h3>
-    ${c.base_name&&c.base_name!==c.name?`<div class="info-box">같은 이름이 있어서 화면에는 <strong>${esc(c.name)}</strong>(으)로 보입니다.</div>`:''}
+    ${c.base_name&&c.base_name!==c.name?`<div class="info-box">동명의 거래처가 있어 화면에는 <strong>${esc(c.name)}</strong>(으)로 표시됩니다.</div>`:''}
     ${custForm(c)}<input type="hidden" id="editVer" value="${c.row_version??''}">
     <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button><button class="btn" onclick="updateCust(${id})">저장</button></div>`);
 };
@@ -608,76 +655,97 @@ window.updateCust=async(id)=>{
   if(!r.ok){showInlineErr(esc(r.error||'저장하지 못했습니다'));return;}
   closeM();renderCusts(_custPg);
 };
-// 거래처 노트 알림: 주문을 넣을 때 화면 가운데에 띄웁니다. (알레르기 등 놓치면 안 되는 내용)
+// 거래처 특이사항 알림: 주문을 넣을 때 화면 가운데에 띄웁니다. (알레르기 등 놓치면 안 되는 내용)
 function showCustNote(name,note){
   const old=$('#noteAlert');if(old)old.remove();
   if(!note||!String(note).trim())return;
   const d=document.createElement('div');d.id='noteAlert';
-  d.innerHTML=`<div role="alertdialog" aria-label="거래처 노트"><div class="nl">${esc(name)} 님 노트</div><div class="nt">${esc(note)}</div><button class="btn" id="noteOk">확인했습니다</button></div>`;
+  d.innerHTML=`<div role="alertdialog" aria-label="거래처 특이사항"><div class="nl">${esc(name)} 님 특이사항</div><div class="nt">${esc(note)}</div><button class="btn" id="noteOk">확인했습니다</button></div>`;
   document.body.appendChild(d);const b=$('#noteOk');b.onclick=()=>d.remove();b.focus();
 }
 window.setCustActive=async(id,on)=>{
-  if(!on&&!confirm('이 거래처를 숨길까요?\n거래처 목록과 주문 입력 화면에서 보이지 않게 됩니다. 지난 주문과 보고서에는 그대로 남고, 언제든 다시 보이게 할 수 있습니다.'))return;
+  if(!on&&!confirm('이 거래처를 숨김 처리하시겠습니까?\n거래처 목록과 주문 등록 화면에 표시되지 않습니다. 기존 주문과 보고서에는 그대로 유지되며, 언제든 다시 표시할 수 있습니다.'))return;
   await apiRun("UPDATE customers SET active=? WHERE id=?",[on?1:0,id]);renderCusts(_custPg);
 };
-// 주문이 있는 거래처는 지울 수 없습니다. (DB에서도 막혀 있음) 대신 숨기기를 권합니다.
+// 주문이 있는 거래처는 삭제할 수 없습니다. (DB에서도 막혀 있음) 대신 숨기기를 권합니다.
 window.delCust=async(id)=>{
   const c=(await apiQuery("SELECT name,(SELECT COUNT(*) FROM purchase_orders WHERE customer_id=?) AS n FROM customers WHERE id=?",[id,id])).data[0];
   if(!c)return;
   if(c.n>0){
-    if(confirm("'"+c.name+"' 거래처에는 주문이 "+c.n+`건 있어서 지울 수 없습니다.\n지우면 그 주문들이 누구 주문인지 알 수 없게 되기 때문입니다.\n\n대신 숨길까요? (지난 주문과 보고서에는 그대로 남습니다)`)){await apiRun("UPDATE customers SET active=0 WHERE id=?",[id]);renderCusts(_custPg);}
+    if(confirm("'"+c.name+"' 거래처에는 주문이 "+c.n+`건 있어서 삭제할 수 없습니다.\n삭제하면 해당 주문의 거래처 정보를 확인할 수 없게 됩니다.\n\n대신 숨김 처리하시겠습니까? (기존 주문과 보고서에는 그대로 유지됩니다)`)){await apiRun("UPDATE customers SET active=0 WHERE id=?",[id]);renderCusts(_custPg);}
     return;
   }
-  if(!confirm("'"+c.name+"' 거래처를 지울까요?\n(지운 뒤에도 백업 · 연결 → 변경 기록에서 되돌릴 수 있습니다)"))return;
-  // 확인하는 사이에 다른 사람이 주문을 넣었으면 지우지 않습니다.
+  if(!confirm("'"+c.name+"' 거래처를 삭제하시겠습니까?\n(삭제 후에도 백업 · 연결의 변경 기록에서 복원할 수 있습니다)"))return;
+  // 확인하는 사이에 다른 사람이 주문을 넣었으면 삭제하지 않습니다.
   const r=await apiRun("DELETE FROM customers WHERE id=? AND NOT EXISTS (SELECT 1 FROM purchase_orders WHERE customer_id=?)",[id,id]);
-  if(r.ok&&!r.changes){alert('그 사이에 이 거래처로 주문이 들어와서 지우지 않았습니다. 대신 숨기기를 사용해 주세요.');renderCusts(_custPg);return;}
+  if(r.ok&&!r.changes){alert('이 거래처에 새 주문이 등록되어 삭제하지 않았습니다. 숨김 처리를 이용하세요.');renderCusts(_custPg);return;}
   if(r.ok)loadCust();
 };
 
 // ============================================================
-// 제품과 재고
-// 만들어 둔 것(stock_moves의 합) − 배달 전 주문 = 남는 것. 마이너스면 그만큼 더 만들어야 합니다.
-// 배달 완료로 표시하면 재고에서 자동으로 빠집니다. (DB의 stock_sync_po)
+// 제품 · 재고
+// 현재고(stock_moves의 합) − 미배달 주문 = 남는 것. 마이너스면 그만큼 더 만들어야 합니다.
+// 배달 완료 처리하면 재고에서 자동으로 빠집니다. (DB의 stock_sync_po)
 // ============================================================
 const fQ=(q,u)=>{const n=Math.round((Number(q)||0)*1000)/1000;return n.toLocaleString('en-CA',{maximumFractionDigits:3})+(u||'');};
-const UNITS=['kg','g','개','병','팩','통','박스','인분'];
+// 판매 단위. 주문할 때 고르고, 단위별 단가는 catalog.prices(JSON 글자)에 둡니다. 재고는 kg로 환산합니다. (DB의 unit_kg)
+const UNITS=['400g','800g','1kg','1.5kg','1.8kg','2kg','3kg','5kg','10kg','20kg','30lb'];
+const pricesOf=c=>{try{return JSON.parse(c&&c.prices||'{}')||{};}catch(e){return {};}};
+const unitPrice=(c,u)=>!c?'':u?(pricesOf(c)[u]??''):(c.price>0?c.price:'');
 async function loadStock(search){
   const p=[];let w='1=1';if(search){w='LOWER(c.name) LIKE LOWER(?)';p.push('%'+search+'%');}
   const r=await apiQuery(`SELECT c.*,
       COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.catalog_id=c.id),0) AS on_hand,
       (SELECT COUNT(*) FROM stock_moves m WHERE m.catalog_id=c.id) AS moves,
-      COALESCE((SELECT SUM(pi.qty) FROM po_items pi JOIN purchase_orders po ON po.id=pi.po_id WHERE pi.catalog_id=c.id AND COALESCE(po.delivered,0)=0 AND ${ACT_PO_A}),0) AS reserved
+      COALESCE((SELECT SUM(pi.stock_qty) FROM po_items pi JOIN purchase_orders po ON po.id=pi.po_id WHERE pi.catalog_id=c.id AND COALESCE(po.delivered,0)=0 AND ${ACT_PO_A}),0) AS reserved
     FROM catalog c WHERE ${w} ORDER BY c.name`,p);
   return (r.data||[]).map(c=>({...c,free:Math.round((c.on_hand-c.reserved)*1000)/1000}));
 }
-async function loadCatalog(){destroyCharts();$('#hd').innerText='제품과 재고';
+async function loadCatalog(){destroyCharts();$('#hd').innerText='제품 · 재고';
   $('#hdAct').innerHTML=`<button class="btn" onclick="addCatalog()">제품 추가</button>`;
-  $('#ct').innerHTML=`<div class="info-box">미리 만들어 두었으면 [만들었어요]를 누르세요. 배달 전 주문을 빼고 얼마나 남는지, 더 만들어야 하는지 보여 줍니다. 배달 완료로 표시하면 재고에서 자동으로 빠집니다.</div>
-    <div class="search-bar"><input id="catSrch" placeholder="제품 이름 검색" oninput="renderCatalog()"></div>
+  $('#ct').innerHTML=`<div class="info-box">생산한 수량은 [생산 입고]로 등록합니다. 현재고에서 미배달 주문 수량을 뺀 가용 재고와 부족 수량을 표시하며, 배달 완료 처리 시 재고가 자동으로 차감됩니다.</div>
+    <div class="filter-bar"><div class="seg" id="catSeg" role="group" aria-label="보기"><button data-k="list" class="${_catView==='list'?'on':''}" onclick="catView('list')">제품 목록</button><button data-k="price" class="${_catView==='price'?'on':''}" onclick="catView('price')">단위별 단가표</button></div>
+      <div class="fg" style="flex:1"><input id="catSrch" aria-label="제품 검색" placeholder="제품 이름 검색" oninput="renderCatalog(1)"></div></div>
     <div id="catT"><div class="loading">불러오는 중...</div></div>`;renderCatalog();}
-window.renderCatalog=async()=>{const box=$('#catT');if(!box)return;
+let _catPg=1,_catView='list';
+window.catView=k=>{_catView=k;$$('#catSeg button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));renderCatalog(1);};
+window.renderCatalog=async(pg)=>{const box=$('#catT');if(!box)return;if(pg)_catPg=pg;
   const cs=await loadStock($('#catSrch')?.value.trim());
-  const st=c=>c.free<0?`<span class="badge badge-red">${esc(fQ(-c.free,c.unit))} 더 만들기</span>`:c.moves||c.reserved?`<span class="badge badge-green">${esc(fQ(c.free,c.unit))} 남음</span>`:'<span class="muted">기록 없음</span>';
-  box.innerHTML=`<table><tr><th>제품</th><th class="r">가격</th><th class="r">만들어 둔 것</th><th class="r">배달 전 주문</th><th>남는 재고</th><th>메모</th><th></th></tr>
-    ${cs.length===0?'<tr><td colspan="7" class="empty">등록한 제품이 없습니다.</td></tr>':''}
-    ${cs.map(c=>`<tr>
+  const P=pageOf(cs,_catPg);_catPg=P.cur;
+  if(_catView==='price'){box.innerHTML=priceGrid(P.rows)+renderPager(cs.length,P.cur,'renderCatalog');return;}
+  const priceText=c=>{const v=Object.values(pricesOf(c)).map(Number),lo=Math.min(...v),hi=Math.max(...v);return v.length?(lo===hi?fC(lo):fC(lo)+' ~ '+fC(hi)):c.price>0?fC(c.price):'<span class="badge badge-orange">미등록</span>';};
+  const st=c=>c.free<0?`<span class="badge badge-red">${esc(fQ(-c.free,c.unit))} 부족</span>`:c.moves||c.reserved?`<span class="badge badge-green">${esc(fQ(c.free,c.unit))} 가용</span>`:'<span class="muted">이력 없음</span>';
+  box.innerHTML=`<table><tr><th>제품</th><th class="r">단가</th><th>HST</th><th class="r">현재고</th><th class="r">미배달 주문</th><th>가용 재고</th><th>메모</th><th></th></tr>
+    ${cs.length===0?'<tr><td colspan="8" class="empty">등록한 제품이 없습니다.</td></tr>':''}
+    ${P.rows.map(c=>`<tr>
       <td class="text-bold">${esc(c.name)}</td>
-      <td class="r">${fC(c.price)}</td>
+      <td class="r">${priceText(c)}</td>
+      <td><button class="act-btn" onclick="toggleTaxable(${c.id},${c.taxable?0:1})" title="누르면 변경되며, 이후 등록하는 주문부터 적용됩니다.">${c.taxable?'적용':'미적용'}</button></td>
       <td class="r">${c.moves?esc(fQ(c.on_hand,c.unit)):'-'}</td>
       <td class="r">${c.reserved?esc(fQ(c.reserved,c.unit)):'-'}</td>
       <td>${st(c)}</td>
       <td>${esc(c.note||'')}</td>
-      <td class="acts"><button class="act-btn pri" onclick="stockMake(${c.id})">만들었어요</button><button class="act-btn" onclick="stockLog(${c.id})">재고 기록</button><button class="act-btn" onclick="editCatalog(${c.id})">수정</button><button class="act-btn del" onclick="delCatalog(${c.id})">삭제</button></td>
-    </tr>`).join('')}</table>`;
+      <td class="acts"><button class="act-btn pri" onclick="stockMake(${c.id})">생산 입고</button><button class="act-btn" onclick="stockLog(${c.id})">재고 기록</button><button class="act-btn" onclick="editCatalog(${c.id})">수정</button><button class="act-btn del" onclick="delCatalog(${c.id})">삭제</button></td>
+    </tr>`).join('')}</table>${renderPager(cs.length,P.cur,'renderCatalog')}`;
 };
+// 단위별 단가표: 칸을 고치고 다음 칸으로 옮기면 바로 저장합니다. 비워 두면 '단가 미등록'이고, 주문할 때 직접 입력합니다.
+const priceGrid=cs=>`<div class="hint" style="margin-bottom:8px">칸에 단가를 입력하면 자동으로 저장됩니다. 비워 둔 단위는 주문을 등록할 때 단가를 직접 입력합니다. <span id="pgMsg" class="text-green"></span></div>
+  <div style="overflow-x:auto"><table class="pgrid"><tr><th>제품</th>${UNITS.map(u=>`<th class="r">${u}</th>`).join('')}</tr>
+  ${cs.map(c=>{const p=pricesOf(c);return `<tr><td class="text-bold">${esc(c.name)}</td>${UNITS.map(u=>`<td><input type="number" min="0" step="0.01" value="${Number(p[u])>=0?Number(p[u]):''}" data-u="${u}" aria-label="${u} 단가" onchange="setUnitPrice(${c.id},this)"></td>`).join('')}</tr>`;}).join('')||`<tr><td colspan="${UNITS.length+1}" class="empty">등록한 제품이 없습니다.</td></tr>`}</table></div>`;
+let _pgQ=Promise.resolve(); // 같은 제품의 칸을 연달아 고쳐도 순서대로 저장합니다.
+window.setUnitPrice=(id,el)=>{const u=el.dataset.u,v=el.value.trim();if(v!==''&&!(Number(v)>=0)){el.classList.add('bad');return;}el.classList.remove('bad');
+  return _pgQ=_pgQ.then(async()=>{const c=(await apiQuery("SELECT prices FROM catalog WHERE id=?",[id])).data?.[0];if(!c)return;
+    const p=pricesOf(c);if(v==='')delete p[u];else p[u]=r2(v);
+    const r=await apiRun("UPDATE catalog SET prices=? WHERE id=?",[JSON.stringify(p),id]);const m=$('#pgMsg');if(m)m.textContent=r&&r.ok!==false?'저장했습니다.':'';}).catch(()=>{});};
+window.toggleTaxable=async(id,on)=>{const r=await apiRun("UPDATE catalog SET taxable=? WHERE id=?",[on?1:0,id]);if(r&&r.ok===false)alert(r.error);renderCatalog();};
+const taxChk=on=>`<div class="fg"><label class="chk"><input type="checkbox" id="catTax" ${on?'checked':''}> HST 적용 제품</label><div class="hint">HST 과세 대상 제품만 선택하세요. 변경 사항은 이후 등록하는 주문부터 적용되며, 기존 주문에는 영향을 주지 않습니다.</div></div>`;
 window.stockMake=async(id)=>{
   const c=(await loadStock()).find(x=>x.id===id);if(!c)return;
-  openM(`<h3>${esc(c.name)}, 얼마나 만들었나요?</h3>
-    <div class="kvrow"><span>지금 만들어 둔 것</span><b>${esc(fQ(c.on_hand,c.unit))}</b></div>
-    <div class="kvrow"><span>배달 전 주문</span><b>${esc(fQ(c.reserved,c.unit))}</b></div>
-    <div class="fg" style="margin-top:14px"><label>만든 수량${c.unit?` (${esc(c.unit)})`:''} *</label><input type="number" id="stQ" min="0" step="any" value="${c.free<0?-c.free:''}" onkeydown="if(event.key==='Enter')saveStock(${id},'make')"></div>
-    <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button><button class="btn" onclick="saveStock(${id},'make')">재고에 넣기</button></div>`);
+  openM(`<h3>${esc(c.name)}, 생산 입고 등록</h3>
+    <div class="kvrow"><span>현재고</span><b>${esc(fQ(c.on_hand,c.unit))}</b></div>
+    <div class="kvrow"><span>미배달 주문</span><b>${esc(fQ(c.reserved,c.unit))}</b></div>
+    <div class="fg" style="margin-top:14px"><label>생산 수량${c.unit?` (${esc(c.unit)})`:''} *</label><input type="number" id="stQ" min="0" step="any" value="${c.free<0?-c.free:''}" onkeydown="if(event.key==='Enter')saveStock(${id},'make')"></div>
+    <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button><button class="btn" onclick="saveStock(${id},'make')">입고 처리</button></div>`);
 };
 window.saveStock=async(id,kind)=>{
   const q=parseFloat($(kind==='set'?'#stSet':kind==='use'?'#stUse':'#stQ')?.value);
@@ -686,57 +754,58 @@ window.saveStock=async(id,kind)=>{
   if(!r.ok){showInlineErr(esc(r.error||'저장하지 못했습니다'));return;}
   const c=(await loadStock()).find(x=>x.id===id)||{};
   closeM();renderCatalog();
-  if(r.moveId)showUndo((c.name||'')+': 만들어 둔 것 '+fQ(r.onHand,c.unit),()=>api.deleteStockMove(r.moveId));
+  if(r.moveId)showUndo((c.name||'')+': 현재고 '+fQ(r.onHand,c.unit),()=>api.deleteStockMove(r.moveId));
 };
-const STOCK_KIND={make:'만듦',use:'뺌',set:'실제 수량 맞춤',sale:'배달'};
-window.stockLog=async(id)=>{
+const STOCK_KIND={make:'생산 입고',use:'기타 출고',set:'실사 조정',sale:'배달',return:'반품 입고'};
+window.stockLogPg=pg=>stockLog(_logId,pg);let _logId=0;
+window.stockLog=async(id,pg=1)=>{_logId=id;
   const c=(await loadStock()).find(x=>x.id===id);if(!c)return;
-  const ms=(await apiQuery("SELECT m.*,cu.name AS cn FROM stock_moves m LEFT JOIN purchase_orders po ON po.id=m.po_id LEFT JOIN customers cu ON cu.id=po.customer_id WHERE m.catalog_id=? ORDER BY m.id DESC LIMIT 40",[id])).data||[];
+  const ms=(await apiQuery("SELECT m.*,cu.name AS cn FROM stock_moves m LEFT JOIN purchase_orders po ON po.id=m.po_id LEFT JOIN customers cu ON cu.id=po.customer_id WHERE m.catalog_id=? ORDER BY m.id DESC LIMIT 10 OFFSET ?",[id,(pg-1)*10])).data||[];
+  const mtot=(await apiQuery("SELECT COUNT(*) as c FROM stock_moves WHERE catalog_id=?",[id])).data?.[0]?.c||0;
   openM(`<h3>${esc(c.name)} 재고 기록</h3>
-    <div class="kvrow"><span>만들어 둔 것</span><b>${esc(fQ(c.on_hand,c.unit))}</b></div>
-    <div class="fg-row" style="margin-top:14px;align-items:flex-end"><div class="fg"><label>세어 보니 실제로는</label><input type="number" id="stSet" min="0" step="any" value="${c.on_hand}"></div><button class="btn gray" style="margin-bottom:12px" onclick="saveStock(${id},'set')">실제 수량 맞추기</button></div>
-    <div class="fg-row" style="align-items:flex-end"><div class="fg"><label>주문 말고 뺀 수량</label><input type="number" id="stUse" min="0" step="any"></div><div class="fg"><label>이유</label><input id="stWhy" placeholder="예: 상함, 직접 먹음"></div><button class="btn gray" style="margin-bottom:12px" onclick="saveStock(${id},'use')">재고에서 빼기</button></div>
+    <div class="kvrow"><span>현재고</span><b>${esc(fQ(c.on_hand,c.unit))}</b></div>
+    <div class="fg-row" style="margin-top:14px;align-items:flex-end"><div class="fg"><label>재고 실사 수량</label><input type="number" id="stSet" min="0" step="any" value="${c.on_hand}"></div><button class="btn gray" style="margin-bottom:12px" onclick="saveStock(${id},'set')">재고 실사 조정</button></div>
+    <div class="fg-row" style="align-items:flex-end"><div class="fg"><label>기타 출고 수량</label><input type="number" id="stUse" min="0" step="any"></div><div class="fg"><label>이유</label><input id="stWhy" placeholder="예: 폐기, 자가 소비"></div><button class="btn gray" style="margin-bottom:12px" onclick="saveStock(${id},'use')">출고 처리</button></div>
     <table><tr><th>날짜</th><th>내용</th><th class="r">수량</th></tr>
-      ${ms.length?ms.map(m=>`<tr><td>${esc(fTime(m.created_at))}</td><td>${esc(STOCK_KIND[m.kind]||m.kind)}${m.po_id?` · 주문 #${m.po_id} ${esc(m.cn||'')}`:''}${m.note?` · ${esc(m.note)}`:''}</td><td class="r text-bold">${m.qty>0?'+':''}${esc(fQ(m.qty,c.unit))}</td></tr>`).join(''):'<tr><td colspan="3" class="empty">아직 기록이 없습니다.</td></tr>'}</table>
+      ${ms.length?ms.map(m=>`<tr><td>${esc(fTime(m.created_at))}</td><td>${esc(STOCK_KIND[m.kind]||m.kind)}${m.po_id?` · 주문 #${m.po_id} ${esc(m.cn||'')}`:''}${m.note?` · ${esc(m.note)}`:''}</td><td class="r text-bold">${m.qty>0?'+':''}${esc(fQ(m.qty,c.unit))}</td></tr>`).join(''):'<tr><td colspan="3" class="empty">아직 기록이 없습니다.</td></tr>'}</table>${renderPager(mtot,pg,'stockLogPg',10)}
     <div class="m-foot"><button class="btn gray" onclick="closeM()">닫기</button></div>`);
 };
 
-window.addCatalog=()=>openM(`<h3>제품 추가</h3>
-  <div class="fg"><label>제품 이름 *</label><input id="catN"></div>
-  <div class="fg-row"><div class="fg"><label>가격 ($) *</label><input type="number" id="catP" value="0" step="0.01" min="0"></div>
-  <div class="fg"><label>단위 (선택)</label><input id="catU" list="unitList" value="" placeholder="예: kg, 개, 병"><datalist id="unitList">${UNITS.map(u=>`<option value="${u}">`).join('')}</datalist></div></div>
-  <div class="fg"><label>메모</label><textarea id="catNote"></textarea></div>
+const catForm=c=>{const p=pricesOf(c);return `<div class="fg"><label>제품 이름 *</label><input id="catN" value="${esc(c?c.name:'')}"></div>
+  <div class="fg"><label>단위별 단가 ($)</label><div class="ugrid">${UNITS.map(u=>`<label>${u}<input type="number" class="catUP" data-u="${u}" min="0" step="0.01" value="${Number(p[u])>=0?Number(p[u]):''}"></label>`).join('')}</div><div class="hint">판매하는 단위만 입력하세요. 비워 둔 단위는 주문을 등록할 때 단가를 직접 입력합니다.</div></div>
+  <div class="fg"><label>기본 단가 ($, 단위 없이 판매하는 제품만)</label><input type="number" id="catP" value="${c&&c.price>0?c.price:''}" step="0.01" min="0" style="max-width:200px"></div>
+  ${taxChk(!!(c&&c.taxable))}<div class="fg"><label>메모</label><textarea id="catNote">${esc(c?c.note:'')}</textarea></div>`;};
+const catVals=old=>{const p={};$$('.catUP').forEach(i=>{if(i.value!==''&&Number(i.value)>=0)p[i.dataset.u]=r2(i.value);});const price=parseFloat($('#catP').value)||0;
+  return [$('#catN').value.trim(),price,$('#catNote').value,price>0?(old||''):'kg',$('#catTax').checked?1:0,JSON.stringify(p)];};
+const catOk=()=>validate([{id:'catN',label:'제품 이름',type:'required'}])&&(!(Number($('#catP').value)<0)&&![...$$('.catUP')].some(i=>Number(i.value)<0)||(showInlineErr('단가는 0 이상이어야 합니다.'),false));
+window.addCatalog=()=>openM(`<h3>제품 추가</h3>${catForm(null)}
   <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">취소</button><button class="btn" onclick="saveCatalog()">저장</button></div>`);
 
 window.saveCatalog=async()=>{
-  if(!validate([{id:'catN',label:'제품 이름',type:'required'},{id:'catP',label:'가격',type:'number',min:0}]))return;
-  await apiRun("INSERT INTO catalog (name,price,note,unit) VALUES (?,?,?,?)",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value,$('#catU').value.trim()]);
+  if(!catOk())return;
+  await apiRun("INSERT INTO catalog (name,price,note,unit,taxable,prices) VALUES (?,?,?,?,?,?)",catVals());
   closeM();renderCatalog();
 };
 
 window.editCatalog=async(id)=>{
   const c=(await apiQuery("SELECT * FROM catalog WHERE id=?",[id])).data[0];
-  openM(`<h3>제품 수정</h3>
-    <div class="fg"><label>제품 이름 *</label><input id="catN" value="${esc(c.name)}"></div>
-    <div class="fg-row"><div class="fg"><label>가격 ($) *</label><input type="number" id="catP" value="${c.price}" step="0.01" min="0"></div>
-    <div class="fg"><label>단위 (선택)</label><input id="catU" list="unitList" value="${esc(c.unit||'')}" placeholder="예: kg, 개, 병"><datalist id="unitList">${UNITS.map(u=>`<option value="${u}">`).join('')}</datalist></div></div>
-    <div class="fg"><label>메모</label><textarea id="catNote">${esc(c.note)}</textarea></div><input type="hidden" id="editVer" value="${c.row_version??''}">
+  openM(`<h3>제품 수정</h3>${catForm(c)}<input type="hidden" id="editVer" value="${c.row_version??''}"><input type="hidden" id="catOldU" value="${esc(c.unit||'')}">
     <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">취소</button><button class="btn" onclick="updateCatalog(${id})">저장</button></div>`);
 };
 
 window.updateCatalog=async(id)=>{
-  if(!validate([{id:'catN',label:'제품 이름',type:'required'},{id:'catP',label:'가격',type:'number',min:0}]))return;
-  const ver=$('#editVer')?.value;
-  const r=ver?await apiRun("UPDATE catalog SET name=?,price=?,note=?,unit=? WHERE id=? AND row_version=?",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value,$('#catU').value.trim(),id,ver])
-    :await apiRun("UPDATE catalog SET name=?,price=?,note=?,unit=? WHERE id=?",[$('#catN').value.trim(),parseFloat($('#catP').value)||0,$('#catNote').value,$('#catU').value.trim(),id]);
+  if(!catOk())return;
+  const ver=$('#editVer')?.value,v=catVals($('#catOldU').value);
+  const r=ver?await apiRun("UPDATE catalog SET name=?,price=?,note=?,unit=?,taxable=?,prices=? WHERE id=? AND row_version=?",[...v,id,ver])
+    :await apiRun("UPDATE catalog SET name=?,price=?,note=?,unit=?,taxable=?,prices=? WHERE id=?",[...v,id]);
   if(r.ok&&!r.changes){showInlineErr(CONFLICT_MSG);return;}
   closeM();renderCatalog();
 };
-window.delCatalog=async(id)=>{if(!confirm('이 제품을 지울까요? (지난 주문에 적힌 제품 이름과 가격은 그대로 남습니다)\n(지운 뒤에도 백업 · 연결 → 변경 기록에서 되돌릴 수 있습니다)'))return;await apiRun("DELETE FROM catalog WHERE id=?",[id]);renderCatalog();};
+window.delCatalog=async(id)=>{if(!confirm('이 제품을 삭제하시겠습니까? (기존 주문의 제품명과 단가는 그대로 유지됩니다)\n(삭제 후에도 백업 · 연결의 변경 기록에서 복원할 수 있습니다)'))return;await apiRun("DELETE FROM catalog WHERE id=?",[id]);renderCatalog();};
 
 let _poPg=1;let _poSort='date_desc';let _poUndeliv=false;let _poProds=[];let _poItems=[];
 // ============================================================
-// 주문: 왼쪽 목록에서 고르면 오른쪽에 자세한 내용과 입금 버튼이 나옵니다.
+// 주문: 왼쪽 목록에서 선택하면 오른쪽에 자세한 내용과 입금 버튼이 나옵니다.
 // ============================================================
 let _poSel=null;
 async function loadPO(){destroyCharts();$('#hd').innerText='주문';
@@ -748,9 +817,9 @@ async function loadPO(){destroyCharts();$('#hd').innerText='주문';
       <div class="fg"><label>종료일</label><input type="date" id="poTo" value="${_f.po.to}" onchange="refreshPO(1)"></div>
       <div class="fg" style="flex:1"><label>검색</label><input id="poSrch" placeholder="이름, 전화, 주문 번호" value="${esc(_f.po.sr)}" autocomplete="off" oninput="poSearch()"></div>
       <div class="fg"><label>정렬</label><select id="poSortSel" onchange="_poSort=this.value;refreshPO(1)">
-        ${[['date_desc','주문일 최신순'],['date_asc','주문일 오래된순'],['del_asc','배달일 빠른순'],['del_desc','배달일 늦은순']].map(([k,l])=>`<option value="${k}"${_poSort===k?' selected':''}>${l}</option>`).join('')}
+        ${[['date_desc','주문일 최신 순'],['date_asc','주문일 오래된 순'],['del_asc','배달일 빠른 순'],['del_desc','배달일 늦은 순']].map(([k,l])=>`<option value="${k}"${_poSort===k?' selected':''}>${l}</option>`).join('')}
       </select></div>
-      <button class="btn ${_poUndeliv?'':'gray'}" id="poUndelBtn" onclick="_poUndeliv=!_poUndeliv;this.className='btn '+(_poUndeliv?'':'gray');refreshPO(1)">배달 전만</button>
+      <button class="btn ${_poUndeliv?'':'gray'}" id="poUndelBtn" onclick="_poUndeliv=!_poUndeliv;this.className='btn '+(_poUndeliv?'':'gray');refreshPO(1)">미배달만</button>
     </div>
     <div id="poT"><div class="loading">불러오는 중...</div></div></div>
     <aside class="md-r" id="poSide"></aside></div>`;
@@ -762,7 +831,7 @@ window.refreshPO=async(pg)=>{if(!$('#poT'))return; // 다른 화면에 있으면
   _poPg=pg||1;
   _f.po.from=$('#poFrom').value;_f.po.to=$('#poTo').value;_f.po.sr=$('#poSrch').value.trim();
   const from=_f.po.from,to=_f.po.to,sr=_f.po.sr;
-  // [배달 전만]은 날짜와 상관없이 배달해야 하는 주문을 모두 보여 줍니다.
+  // [미배달만]은 날짜와 상관없이 배달해야 하는 주문을 모두 표시합니다.
   let w=_poUndeliv?"1=1":"po.order_date>=? AND po.order_date<=?",p=_poUndeliv?[]:[from,to];
   if(sr){const no=/^#?\d{1,9}$/.test(sr)?Number(sr.replace('#','')):0;
     w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR po.id=?)";p.push('%'+sr+'%','%'+sr+'%',no);}
@@ -772,7 +841,7 @@ window.refreshPO=async(pg)=>{if(!$('#poT'))return; // 다른 화면에 있으면
   const tot=(await apiQuery(`SELECT COUNT(*) as cnt FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w}`,p)).data[0]?.cnt||0;
   const off=(_poPg-1)*PG;
   const pos=(await apiQuery(`SELECT po.*,c.name as cn FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} ORDER BY ${orderBy} LIMIT ${PG} OFFSET ${off}`,p)).data||[];
-  const sm=(await apiQuery(`SELECT COALESCE(SUM(po.total-po.tax_hst),0) as t,COALESCE(SUM(po.tax_hst),0) as h FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} AND ${ACT_PO_A}`,p)).data[0]||{t:0,h:0};
+  const sm=(await apiQuery(`SELECT COALESCE(SUM(po.total-po.tax_hst),0) as t,COALESCE(SUM(po.tax_hst),0) as h,COALESCE(SUM(CASE WHEN po.kind='refund' THEN 0 ELSE 1 END),0) as n FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE ${w} AND ${ACT_PO_A}`,p)).data[0]||{t:0,h:0,n:0};
   const poIds=pos.map(po=>po.id);
   const itemsByPo={};
   if(poIds.length>0){
@@ -783,32 +852,32 @@ window.refreshPO=async(pg)=>{if(!$('#poT'))return; // 다른 화면에 있으면
   _poRows=poIds;
   if(!poIds.includes(_poSel))_poSel=poIds[0]||null;
   const st=(l,v)=>`<span>${l} <b>${v}</b></span>`;
-  $('#poT').innerHTML=`<div class="sumline">${st('주문',fN(tot)+'건')}${st('매출',fC(sm.t))}${st('받은 HST',fC(sm.h))}</div>
-    <table class="list" id="poList"><tr><th>번호</th><th>주문일</th><th>배달일</th><th>거래처</th><th>품목</th><th class="r">합계</th><th class="r">남은 돈</th><th>배달</th></tr>
+  $('#poT').innerHTML=`<div class="sumline">${st('주문',fN(sm.n)+'건')}${st('매출',fC(sm.t))}${st('매출 HST',fC(sm.h))}</div>
+    <table class="list" id="poList"><tr><th>번호</th><th>주문일</th><th>배달일</th><th>거래처</th><th>품목</th><th class="r">합계</th><th class="r">잔액</th><th>배달</th></tr>
     ${pos.map(po=>{const off=po.payment_status==='Cancelled'||['canceled','cancelled','rejected','missed'].includes(po.order_status||'');
-      const rem=Math.max(Math.round((po.total-(po.paid_amount||0))*100)/100,0);const dlv=po.delivered?1:0;
+      const rem=Math.max(Math.round((po.total-(po.paid_amount||0))*100)/100,0);const dlv=po.delivered?1:0;const rf=po.kind==='refund';
       const items=(itemsByPo[po.id]||[]).map(it=>`${esc(it.product_name)} ${esc(fQ(it.qty))}`).join(', ');
       return `<tr data-id="${po.id}" class="${po.id===_poSel?'sel':''}${off?' off':''}" onclick="selectPO(${po.id})">
         <td class="muted">${po.id}</td><td>${esc(po.order_date)}</td><td>${esc(po.delivery_date||'-')}</td><td class="text-bold">${esc(po.cn||'-')}</td>
         <td class="ell">${items||'-'}</td><td class="r text-bold">${fC(po.total)}</td>
-        <td class="r">${off?'<span class="badge badge-dark">취소됨</span>':rem>0?`<b class="text-red">${fC(rem)}</b>`:'<span class="muted">완료</span>'}</td>
-        <td>${off?'':`<button class="act-btn ${dlv?'done':''}" onclick="event.stopPropagation();toggleDelivered(${po.id},${dlv})" title="${dlv?'누르면 배달 완료를 취소합니다.':'누르면 배달 완료로 표시합니다.'}">${dlv?'✓ 배달함':'배달 전'}</button>`}</td></tr>`;}).join('')
-      ||'<tr><td colspan="8" class="empty">주문이 없습니다.</td></tr>'}</table>${renderPager(tot,_poPg,'refreshPO')}`;
+        <td class="r">${rf?'<span class="badge badge-orange">환불</span>':off?'<span class="badge badge-dark">취소됨</span>':rem>0?`<b class="text-red">${fC(rem)}</b>`:'<span class="muted">완료</span>'}</td>
+        <td>${off||rf?'':`<button class="act-btn ${dlv?'done':''}" onclick="event.stopPropagation();toggleDelivered(${po.id},${dlv})" title="${dlv?'누르면 배달 완료를 취소합니다.':'누르면 배달 완료로 처리합니다.'}">${dlv?'✓ 배달 완료':'미배달'}</button>`}</td></tr>`;}).join('')
+      ||`<tr><td colspan="8" class="empty">${sr&&!_poUndeliv?'해당 기간에 검색 결과가 없습니다. 시작일을 조정해 보세요.':'주문이 없습니다.'}</td></tr>`}</table>${renderPager(tot,_poPg,'refreshPO')}`;
   renderPoSide();
 };
 window.selectPO=id=>{_poSel=id;$$('#poList tr').forEach(t=>t.classList.toggle('sel',Number(t.dataset.id)===id));renderPoSide();};
-// 위아래 화살표로 주문을 고릅니다. (입력 칸이나 창이 열려 있을 때는 제외)
+// 위아래 화살표로 주문을 선택합니다. (입력 칸이나 창이 열려 있을 때는 제외)
 document.addEventListener('keydown',e=>{
   if(_curPage!=='po'||!['ArrowUp','ArrowDown'].includes(e.key)||$('#mod').style.display==='flex'||/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName||''))return;
   const i=_poRows.indexOf(_poSel),n=_poRows[i+(e.key==='ArrowDown'?1:-1)];if(!n)return;
   e.preventDefault();selectPO(n);document.querySelector(`#poList tr[data-id="${n}"]`)?.scrollIntoView({block:'nearest'});
 });
 async function renderPoSide(){const box=$('#poSide');if(!box)return;const id=_poSel;
-  if(!id){box.innerHTML='<p class="empty">주문을 고르면 여기에 자세한 내용이 나옵니다.</p>';return;}
+  if(!id){box.innerHTML='<p class="empty">주문을 선택하면 상세 내역이 표시됩니다.</p>';return;}
   const h=await poDetailHtml(id);if(_poSel===id&&$('#poSide'))$('#poSide').innerHTML=h||'<p class="empty">주문을 찾지 못했습니다.</p>';}
-// 입금 버튼 3개: 누르면 남은 돈 전액을 오늘 날짜로 기록합니다.
+// 입금 버튼 3개: 누르면 잔액 전액을 당일 날짜로 기록합니다.
 const PAY_METHODS=['현금','이체','체크'];
-const payBtns=(id,rem)=>`<div class="pay3">${PAY_METHODS.map((m,i)=>`<button class="btn ${['','navy','navy'][i]}" onclick="quickPay(${id},'${m}',${rem})">${m}${i?'로':'으로'} 받음</button>`).join('')}</div>`;
+const payBtns=(id,rem)=>`<div class="pay3">${PAY_METHODS.map((m,i)=>`<button class="btn ${['','navy','navy'][i]}" onclick="quickPay(${id},'${m}',${rem})">${m} 수금</button>`).join('')}</div>`;
 async function poDetailHtml(id){
   const po=(await apiQuery("SELECT po.*,c.name as cn,c.phone as cph,c.address as caddr,c.note as cnote FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
   if(!po)return '';
@@ -817,27 +886,76 @@ async function poDetailHtml(id){
   const disType=po.discount_type||'$',discAmt=disType==='%'?(po.subtotal*po.discount/100):po.discount;
   const rem=Math.max(Math.round((po.total-(po.paid_amount||0))*100)/100,0),cancelled=po.payment_status==='Cancelled';
   const row=(l,v,c)=>`<div class="kvrow ${c||''}"><span>${l}</span><b>${v}</b></div>`;
+  if(po.kind==='refund')return `<div class="muted">환불 ${po.id} · 날짜 ${esc(po.order_date)}</div><h2>${esc(po.cn||'(거래처 없음)')}</h2>
+    <div class="info-box warn">주문 <a href="#" onclick="event.preventDefault();viewPO(${po.ref_po_id})">${po.ref_po_id}</a>의 환불 내역입니다. 매출과 매출 HST에서 차감됩니다.</div>
+    ${po.note?`<div class="info-box">이유: ${esc(po.note)}</div>`:''}
+    <div>${items.map(it=>row(`${esc(it.product_name)} <em>${it.ref_item_id?esc(fQ(-it.qty))+' × '+fC(it.price):''}</em>`,fC(it.total))).join('')}
+      ${po.discount<0?row('할인 차감',fC(-po.discount)):''}${po.tax_hst<0?row('HST',fC(po.tax_hst)):''}${row('환불 합계',fC(po.total),'strong')}
+      ${logs.map(l=>row(`${esc(l.date)} <em>${esc(l.note||'')}</em>`,fC(-l.amount))).join('')}</div>
+    ${po.restock?'<div class="muted">반품된 제품을 재고에 입고 처리했습니다.</div>':''}
+    <div class="side-foot"><button class="btn gray del" onclick="delRefund(${id})">환불 기록 삭제</button></div>`;
+  const rfs=(await apiQuery("SELECT id,order_date,total,note FROM purchase_orders WHERE ref_po_id=? ORDER BY id",[id])).data||[];
   return `<div class="muted">주문 ${po.id} · 주문일 ${esc(po.order_date)} · 배달 예정일 ${esc(po.delivery_date||'미정')}</div>
     <h2>${esc(po.cn||'(거래처 없음)')}</h2>
     <div>${esc(po.cph||'전화 없음')}<br>${esc(po.caddr||'주소 없음')}</div>
-    ${po.cnote?`<div class="note-box"><b>거래처 노트</b> ${esc(po.cnote)}</div>`:''}
+    ${po.cnote?`<div class="note-box"><b>거래처 특이사항</b> ${esc(po.cnote)}</div>`:''}
     ${po.note?`<div class="info-box">주문 메모: ${esc(po.note)}</div>`:''}
-    <div>${items.map(it=>row(`${esc(it.product_name)} <em>${esc(fQ(it.qty))} × ${fC(it.price)}</em>`,fC(it.total))).join('')}
+    <div>${items.map(it=>row(`${esc(it.product_name)} <em>${esc(fQ(it.qty))} × ${fC(it.price)}${po.tax_hst_rate>0&&!it.taxable?' · HST 미적용':''}</em>`,fC(it.total))).join('')}
       ${po.discount>0?row(`할인${disType==='%'?' '+po.discount+'%':''}`,'−'+fC(discAmt)):''}
       ${(po.tax_hst||0)>0?row(`HST ${po.tax_hst_rate||0}%`,fC(po.tax_hst)):''}
       ${row('합계',fC(po.total),'strong')}
-      ${logs.map(l=>`<div class="kvrow"><span>${esc(l.date)} 입금${l.note?` <em>${esc(l.note)}</em>`:''}</span><b>−${fC(l.amount)} <button class="act-btn del" onclick="delPayLog(${id},${l.id})" aria-label="이 입금 기록 지우기" title="이 입금 기록 지우기">×</button></b></div>`).join('')}</div>
-    ${cancelled?'<div class="info-box warn">취소된 주문입니다.</div>':`<div class="due"><span>남은 돈</span><b class="${rem>0?'text-red':''}">${fC(rem)}</b></div>
-    ${rem>0?payBtns(id,rem)+`<button class="btn gray" onclick="togglePayStatus(${id},true)">일부만 받았거나 날짜가 다를 때</button>`:'<div class="info-box success">모두 받았습니다.</div>'}`}
-    ${cancelled?'':`<button class="btn gray" style="width:100%;margin-top:8px" onclick="toggleDelivered(${id},${po.delivered?1:0})">${po.delivered?'배달 완료 취소':'배달 완료로 표시'}</button>`}
+      ${logs.map(l=>`<div class="kvrow"><span>${esc(l.date)} ${l.refund_id?'':'입금'}${l.note?` <em>${esc(l.note)}</em>`:''}</span><b>−${fC(l.amount)} ${l.refund_id?'':`<button class="act-btn del" onclick="delPayLog(${id},${l.id})" aria-label="입금 기록 삭제" title="입금 기록 삭제">×</button>`}</b></div>`).join('')}
+      ${rfs.map(x=>row(`<a href="#" onclick="event.preventDefault();viewPO(${x.id})">${esc(x.order_date)} 환불</a>${x.note?` <em>${esc(x.note)}</em>`:''}`,`<span class="text-red">${fC(x.total)}</span>`)).join('')}</div>
+    ${cancelled?'<div class="info-box warn">취소된 주문입니다.</div>':`<div class="due"><span>잔액</span><b class="${rem>0?'text-red':''}">${fC(rem)}</b></div>
+    ${rem>0?payBtns(id,rem)+`<button class="btn gray" onclick="togglePayStatus(${id},true)">부분 입금 · 입금일 지정</button>`:'<div class="info-box success">입금이 완료되었습니다.</div>'}`}
+    ${cancelled?'':`<button class="btn gray" style="width:100%;margin-top:8px" onclick="toggleDelivered(${id},${po.delivered?1:0})">${po.delivered?'배달 완료 취소':'배달 완료 처리'}</button><button class="btn gray" style="width:100%;margin-top:8px" onclick="openRefund(${id})">환불 · 반품</button>`}
     <div class="side-foot"><button class="btn gray" onclick="genInvoice(${id})">${po.invoice_date?'인보이스 다시 출력':'인보이스 만들기'}</button><button class="btn gray" onclick="editPO(${id})">수정</button><button class="btn gray del" onclick="delPO(${id})">삭제</button></div>
     ${po.invoice_date?`<div class="muted">인보이스 발행일 ${esc(po.invoice_date)}</div>`:''}`;
 }
 window.viewPO=async(id)=>{const h=await poDetailHtml(id);if(h)openM(`<div class="po-view">${h}</div><div class="m-foot"><button class="btn gray" onclick="closeM()">닫기</button></div>`);};
 
+// ============================================================
+// 환불 · 반품: 금액은 DB 함수 refund_po가 계산합니다. 입력하는 동안에는 저장하지 않고 계산만 해서 표시합니다.
+// ============================================================
+let _rfTimer=null;
+window.openRefund=async(id)=>{
+  const po=(await apiQuery("SELECT po.id,po.total,po.delivered,c.name as cn FROM purchase_orders po LEFT JOIN customers c ON c.id=po.customer_id WHERE po.id=?",[id])).data[0];if(!po)return;
+  const items=(await apiQuery("SELECT i.id,i.product_name,i.price,i.qty+COALESCE((SELECT SUM(r.qty) FROM po_items r WHERE r.ref_item_id=i.id),0) AS remain,CASE WHEN COALESCE(i.unit,'')='' THEN c.unit ELSE '' END AS unit FROM po_items i LEFT JOIN catalog c ON c.id=i.catalog_id WHERE i.po_id=? ORDER BY i.id",[id])).data;
+  openM(`<h3>환불 · 반품: ${esc(po.cn||'')} 주문 ${id}</h3>
+    ${po.delivered?'':'<div class="info-box">미배달 주문은 금액 환불만 가능합니다. 품목이나 수량을 변경하려면 이 창을 닫고 [수정]을 이용하세요.</div>'}
+    <div class="seg ${po.delivered?'':'hidden'}" style="margin-bottom:14px;width:max-content" role="group"><button id="rfT1" class="on" onclick="rfMode('items')">품목 반품</button><button id="rfT2" onclick="rfMode('amount')">금액 환불</button></div>
+    <div id="rfItems"><table><tr><th>제품</th><th class="r">단가</th><th class="r">반품 가능 수량</th><th>반품 수량</th></tr>
+      ${items.map(i=>`<tr><td class="text-bold">${esc(i.product_name)}</td><td class="r">${fC(i.price)}</td><td class="r">${esc(fQ(i.remain,i.unit))}</td><td><input type="number" class="rfQ" data-id="${i.id}" min="0" max="${i.remain}" step="any" ${i.remain>0?'':'disabled'} style="width:110px" oninput="rfCalc()"></td></tr>`).join('')}</table>
+      <label class="chk" style="display:flex;gap:6px;margin:10px 0;cursor:pointer"><input type="checkbox" id="rfStock"> 반품 제품을 재고로 입고 (재판매 가능한 경우)</label></div>
+    <div id="rfAmtBox" class="hidden"><div class="fg"><label>환불 금액 ($, HST 포함)</label><input type="number" id="rfAmt" min="0" step="0.01" oninput="rfCalc()"></div></div>
+    <div class="fg-row"><div class="fg"><label>날짜</label><input type="date" id="rfDate" value="${today()}"></div><div class="fg" style="flex:2"><label>이유 (선택)</label><input id="rfNote" placeholder="예: 제품 불량, 오배송"></div></div>
+    <div id="rfSum"></div>
+    <div class="m-foot"><button class="btn gray" onclick="closeM()">취소</button>${PAY_METHODS.map((m,i)=>`<button class="btn ${i?'navy':''}" onclick="saveRefund(${id},'${m}')">${m} 환불</button>`).join('')}</div>
+    <div class="hint" style="text-align:right">미수금이 있으면 환불액에서 우선 상계합니다. 고객 지급액이 $0.00이면 결제 수단은 기록되지 않습니다.</div>`);
+  window._rf={id,mode:'items'};if(!po.delivered)rfMode('amount');
+};
+window.rfMode=m=>{window._rf.mode=m;$('#rfT1').classList.toggle('on',m==='items');$('#rfT2').classList.toggle('on',m!=='items');$('#rfItems').classList.toggle('hidden',m!=='items');$('#rfAmtBox').classList.toggle('hidden',m==='items');rfCalc();};
+const rfData=()=>({poId:window._rf.id,date:$('#rfDate').value,note:$('#rfNote').value,restock:window._rf.mode==='items'&&$('#rfStock').checked,
+  items:window._rf.mode==='items'?[...$$('.rfQ')].map(i=>({itemId:Number(i.dataset.id),qty:parseFloat(i.value)||0})).filter(i=>i.qty!==0):[],amount:window._rf.mode==='amount'?parseFloat($('#rfAmt').value)||0:0});
+const rfEmpty=d=>window._rf.mode==='items'?!d.items.length:!(d.amount>0);
+window.rfCalc=()=>{clearTimeout(_rfTimer);_rfTimer=setTimeout(async()=>{
+  const box=$('#rfSum');if(!box)return;const d=rfData();if(rfEmpty(d)){box.innerHTML='';return;}
+  const r=await api.refundPO({...d,dry:true});if(!$('#rfSum'))return;
+  $('#rfSum').innerHTML=r.ok?`<div class="sale-items-total">환불 <strong>${fC(r.total)}</strong>${r.hst>0?` (HST ${fC(r.hst)} 포함)`:''}<br>${r.offset>0?`미수금 상계 ${fC(r.offset)} · `:''}고객 지급액 <strong>${fC(r.cash)}</strong></div>`:`<div class="info-box err">${esc(r.error)}</div>`;
+},250);};
+window.saveRefund=async(id,method)=>{
+  const d=rfData();if(rfEmpty(d)){showInlineErr(window._rf.mode==='items'?'반품 수량을 입력하세요.':'환불 금액을 입력하세요.');return;}
+  const r=await api.refundPO({...d,method});
+  if(!r.ok){showInlineErr(esc(r.error||'저장하지 못했습니다'));return;}
+  closeM();refreshPage();
+  showUndo(`주문 ${id}: 환불 ${fC(r.total)}을 기록했습니다.`,()=>api.deletePO(r.id));
+};
+window.delRefund=async(id)=>{if(!confirm('이 환불 기록을 삭제하시겠습니까? 매출과 잔액이 환불 이전으로 복원됩니다.'))return;
+  const r=await api.deletePO(id);if(!r.ok){alert(r.error);return;}closeM();refreshPage();};
+
 window.createPO=async()=>{
   _poProds=(await apiQuery("SELECT * FROM catalog ORDER BY name")).data;
-  _poItems=[{catId:'',name:'',qty:1,price:0}];
+  _poItems=[{catId:'',name:'',qty:1,price:'',unit:'',taxable:0}];
   const ci=(await apiQuery("SELECT tax_hst FROM company_info WHERE id=1")).data[0]||{};
   openM(`<h3>새 주문</h3>
     <div class="fg"><label>거래처 *</label>
@@ -859,13 +977,13 @@ window.createPO=async()=>{
       <div class="fg"><label>결제 방법</label><select id="poPay">${methodOpts()}</select></div>
     </div>
     <div class="fg"><label>메모</label><input id="poNote"></div>
-    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">취소</button><button class="btn" id="savePOBtn" onclick="savePO()">주문 만들기</button></div>`);
+    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">취소</button><button class="btn" id="savePOBtn" onclick="savePO()">주문 등록</button></div>`,'modal-lg');
 
   setTimeout(setupPoCust,100);
   renderPOItems();
 };
 
-// 거래처 고르기 (이름이나 전화로 검색). 고르면 지난 주문 요약이 나오고, 노트가 있으면 알림이 뜹니다.
+// 거래처 고르기 (이름이나 전화로 검색). 선택하면 기존 주문 요약이 나오고, 노트가 있으면 알림이 뜹니다.
 function setupPoCust(){
   setupAutocomplete('poCust',async(val)=>{
     const cs=(await apiQuery("SELECT id,name,phone,address,note FROM customers WHERE active=1 AND (LOWER(name) LIKE LOWER(?) OR phone LIKE ?) ORDER BY name LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
@@ -874,52 +992,54 @@ function setupPoCust(){
 }
 async function showCustPOSummary(id){
   const c=(await apiQuery("SELECT name,note,address FROM customers WHERE id=?",[id])).data[0];if(!c)return;
-  const t=(await apiQuery("SELECT COUNT(*) as cnt,COALESCE(SUM(total-tax_hst),0) as rev,COALESCE(SUM(total-paid_amount),0) as due,MAX(order_date) as last FROM purchase_orders WHERE "+ACT_PO+" AND customer_id=?",[id])).data[0];
-  const top=(await apiQuery("SELECT pi.product_name,SUM(pi.qty) as tq FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.customer_id=? GROUP BY pi.product_name ORDER BY tq DESC LIMIT 3",[id])).data;
+  const t=(await apiQuery("SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN 0 ELSE 1 END),0) as cnt,COALESCE(SUM(total-tax_hst),0) as rev,COALESCE(SUM(CASE WHEN total>paid_amount THEN total-paid_amount ELSE 0 END),0) as due,MAX(CASE WHEN kind='refund' THEN NULL ELSE order_date END) as last FROM purchase_orders WHERE "+ACT_PO+" AND customer_id=?",[id])).data[0];
+  const top=(await apiQuery("SELECT pi.product_name,SUM(pi.qty) as tq FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE "+ACT_PO_A+" AND po.customer_id=? AND pi.product_name<>'금액 환불' GROUP BY pi.product_name HAVING SUM(pi.qty)>0 ORDER BY tq DESC LIMIT 3",[id])).data;
   const topText=top.map(x=>esc(x.product_name)+' '+esc(fQ(x.tq))).join(', ');
   const el=$('#poCustInfo');if(!el)return;
-  el.innerHTML=`${c.note?`<div class="note-box"><b>거래처 노트</b> ${esc(c.note)}</div>`:''}
-    <div class="info-box">${t.cnt?`지난 주문 ${fN(t.cnt)}번, 매출 ${fC(t.rev)}, 마지막 주문 ${esc(t.last)}`:'첫 주문입니다.'}${t.due>0.004?` · <b class="text-red">받을 돈 ${fC(t.due)}</b>`:''}
-    ${top.length?`<br>많이 시킨 음식: ${topText}`:''}</div>`;
+  el.innerHTML=`${c.note?`<div class="note-box"><b>거래처 특이사항</b> ${esc(c.note)}</div>`:''}
+    <div class="info-box">${t.cnt?`기존 주문 ${fN(t.cnt)}번, 매출 ${fC(t.rev)}, 마지막 주문 ${esc(t.last)}`:'첫 주문입니다.'}${t.due>0.004?` · <b class="text-red">미수금 ${fC(t.due)}</b>`:''}
+    ${top.length?`<br>주요 주문 품목: ${topText}`:''}</div>`;
 }
 
-window.addPOItem=()=>{_poItems.push({catId:'',name:'',qty:1,price:0});renderPOItems();};
-window.rmPOItem=i=>{_poItems.splice(i,1);if(!_poItems.length)_poItems=[{catId:'',name:'',qty:1,price:0}];renderPOItems();};
+window.addPOItem=()=>{_poItems.push({catId:'',name:'',qty:1,price:'',unit:'',taxable:0});renderPOItems();};
+window.rmPOItem=i=>{_poItems.splice(i,1);if(!_poItems.length)_poItems=[{catId:'',name:'',qty:1,price:'',unit:'',taxable:0}];renderPOItems();};
 
 function renderPOItems(){
-  const opts=_poProds.map(p=>`<option value="${p.id}" data-price="${p.price}">${esc(p.name)}</option>`).join('');
+  const opts=it=>_poProds.map(p=>`<option value="${p.id}" ${String(p.id)===String(it.catId)?'selected':''}>${esc(p.name)}</option>`).join('');
+  const uopts=it=>{const c=_poProds.find(p=>String(p.id)===String(it.catId)),list=it.unit&&!UNITS.includes(it.unit)?[it.unit,...UNITS]:UNITS;
+    return `<option value="">${c&&!(c.price>0)?'단위 선택':'단위 없음'}</option>`+list.map(u=>`<option ${u===it.unit?'selected':''}>${esc(u)}</option>`).join('');};
   let h='';_poItems.forEach((it,i)=>{
     h+=`<div class="sale-item">
-      <div class="fg"><label>제품</label><select onchange="poItemSel(${i},this)"><option value="">선택하세요</option>${opts}</select></div>
+      <div class="fg"><label>제품</label><select class="itCat" onchange="poItemSel(${i},this)">${!it.catId&&it.name?`<option value="">${esc(it.name)} (삭제된 제품)</option>`:'<option value="">선택하세요</option>'}${opts(it)}</select></div>
+      <div class="fg" style="max-width:112px"><label>단위</label><select class="itUnit" onchange="poItemUnit(${i},this.value)" ${it.catId||it.name?'':'disabled'}>${uopts(it)}</select></div>
       <div class="fg" style="max-width:80px"><label>수량</label><input type="number" value="${it.qty}" min="0.001" step="any" title="소수 가능 (예: 0.5, 1.25)" oninput="poItemQty(${i},this.value)"></div>
-      <div class="fg" style="max-width:120px"><label>단가 ($)</label><input type="number" value="${it.price}" step="0.01" oninput="poItemPrice(${i},this.value)"></div>
-      <button class="remove-btn" onclick="rmPOItem(${i})" title="이 품목 빼기">×</button>
+      <div class="fg" style="max-width:120px"><label>단가 ($)</label><input type="number" value="${it.price}" placeholder="입력" step="0.01" min="0" oninput="poItemPrice(${i},this.value)"></div>
+      <label class="chk ln-tax" title="이 품목의 HST 적용 여부입니다."><input type="checkbox" ${it.taxable===0?'':'checked'} onchange="_poItems[${i}].taxable=this.checked?1:0;calcPOTotal()"> HST</label>
+      <button class="remove-btn" onclick="rmPOItem(${i})" title="품목 삭제">×</button>
     </div>`;
   });
   const area=$('#poItemsArea');if(area)area.innerHTML=h;
-  // Restore selections
-  const sels=$$('#poItemsArea select');
-  sels.forEach((sel,i)=>{if(_poItems[i]&&_poItems[i].catId)sel.value=_poItems[i].catId;});
   calcPOTotal();
 }
 
 window.poItemSel=(i,sel)=>{
-  const v=sel.value;_poItems[i].catId=v;
-  if(v){const pr=_poProds.find(p=>p.id==v);if(pr){_poItems[i].name=pr.name;_poItems[i].price=pr.price;}}
+  const it=_poItems[i],pr=_poProds.find(p=>p.id==sel.value);it.catId=sel.value;it.unit='';it.name=pr?pr.name:'';it.price=unitPrice(pr,'');it.taxable=pr&&pr.taxable?1:0;
   renderPOItems();
 };
-window.poItemQty=(i,v)=>{const q=Math.round((parseFloat(v)||0)*1000)/1000;_poItems[i].qty=q>0?q:1;calcPOTotal();};
-window.poItemPrice=(i,v)=>{_poItems[i].price=parseFloat(v)||0;calcPOTotal();};
+// 단위를 고르면 단가표의 단가를 넣습니다. 등록하지 않은 단위는 비워 두고 직접 입력합니다.
+window.poItemUnit=(i,u)=>{const it=_poItems[i],pr=_poProds.find(p=>p.id==it.catId);it.unit=u;if(pr){it.name=u?pr.name+' '+u:pr.name;it.price=unitPrice(pr,u);}renderPOItems();};
+window.poItemQty=(i,v)=>{const q=Math.round((parseFloat(v)||0)*1000)/1000;_poItems[i].qty=q>0?q:0;calcPOTotal();};
+window.poItemPrice=(i,v)=>{_poItems[i].price=v===''?'':parseFloat(v)||0;calcPOTotal();};
 
 function calcPOTotal(){
   const disType=$('#poDisType')?.value||'$';
   const disVal=parseFloat($('#poDis')?.value)||0;
   const hstR=parseFloat($('#poHST')?.value)||0;
-  let sum=0;_poItems.forEach(it=>sum+=Math.round(it.qty*(it.price||0)*100)/100);
-  const discAmt=disType==='%'?(sum*disVal/100):disVal;
-  const net=sum-discAmt;
-  const hstAmt=net*hstR/100;
-  const total=net+hstAmt;
+  let sum=0,tsum=0;_poItems.forEach(it=>{const a=r2(it.qty*(it.price||0));sum=r2(sum+a);if(it.taxable!==0)tsum=r2(tsum+a);});
+  const discAmt=disType==='%'?r2(sum*disVal/100):r2(disVal);
+  const net=r2(sum-discAmt);
+  const hstAmt=sum?r2(r2(tsum-discAmt*tsum/sum)*hstR/100):0;
+  const total=r2(net+hstAmt);
   const el=$('#poTotalArea');
   if(!el)return;
   el.innerHTML=`<div class="sale-items-total">소계 ${fC(sum)}${discAmt>0?` − 할인 ${disType==='%'?disVal+'% = ':''}${fC(discAmt)}`:''}${hstR>0?` + HST ${hstR}% ${fC(hstAmt)}`:''} = <strong>합계 ${fC(total)}</strong></div>`;
@@ -931,12 +1051,15 @@ function collectPO(id){
     discount:parseFloat($('#poDis').value)||0,discountType:$('#poDisType').value||'$',
     gstRate:0,pstRate:0,hstRate:parseFloat($('#poHST').value)||0,
     paymentMethod:$('#poPay').value,note:$('#poNote').value||'',cancelled:!!$('#poCancel')?.checked,version:id?($('#editVer')?.value??null):null,
-    items:_poItems.map(it=>({catId:it.catId,name:it.name,qty:it.qty,price:it.price}))};
+    items:_poItems.map(it=>({catId:it.catId,name:it.name,qty:it.qty,price:it.price,unit:it.unit||'',taxable:it.taxable===0?0:1}))};
 }
 async function submitPO(id){
   if(!validate([{id:'poDate',label:'주문일',type:'date'}]))return;
   if(!$('#poCustId').value){showInlineErr('거래처를 선택하세요.');return;}
-  if(!_poItems.some(it=>it.catId&&it.qty>0)){showInlineErr('품목을 하나 이상 넣으세요.');return;}
+  if(!_poItems.some(it=>it.catId||it.name)){showInlineErr('품목을 1개 이상 입력하세요.');return;}
+  if(_poItems.some(it=>(it.catId||it.name)&&!(it.qty>0))){showInlineErr('수량이 입력되지 않은 품목이 있습니다. 수량을 입력하거나 품목을 삭제하세요.');return;}
+  const np=_poItems.find(it=>(it.catId||it.name)&&it.price==='');
+  if(np){showInlineErr(np.catId&&!np.unit?`${esc(np.name)}: 단위를 선택하세요.`:`${esc(np.name)}: 단가를 입력하세요.`);return;}
   const btn=$('#savePOBtn');if(btn)btn.disabled=true;
   try{
     const r=await api.savePO(collectPO(id));
@@ -950,13 +1073,14 @@ window.editPO=async(id)=>{
   const po=(await apiQuery("SELECT po.*,c.name as cn FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
   if(!po)return;
   _poProds=(await apiQuery("SELECT * FROM catalog ORDER BY name")).data;
-  const items=(await apiQuery("SELECT * FROM po_items WHERE po_id=?",[id])).data;
-  _poItems=items.map(it=>({catId:String(it.catalog_id||''),name:it.product_name,qty:it.qty,price:it.price}));
-  if(!_poItems.length)_poItems=[{catId:'',name:'',qty:1,price:0}];
+  if((await apiQuery("SELECT COUNT(*) as n FROM purchase_orders WHERE ref_po_id=?",[id])).data?.[0]?.n>0){alert('환불이 등록된 주문입니다.\n수정하려면 환불 기록을 먼저 삭제하세요.');return;}
+  const items=(await apiQuery("SELECT * FROM po_items WHERE po_id=? ORDER BY id",[id])).data;
+  _poItems=items.map(it=>({catId:String(it.catalog_id||''),name:it.product_name,qty:it.qty,price:it.price,unit:it.unit||'',taxable:it.taxable?1:0}));
+  if(!_poItems.length)_poItems=[{catId:'',name:'',qty:1,price:'',unit:'',taxable:0}];
   const dt=po.discount_type||'$',payOpts=methodOpts(po.payment_method);
 
   openM(`<h3>주문 #${id} 수정</h3><input type="hidden" id="editVer" value="${po.row_version??''}">
-    ${po.invoice_date?`<div class="info-box" style="font-size:.85em">이 주문은 ${esc(po.invoice_date)}에 인보이스를 발행했습니다. 금액이나 품목을 고치면 인보이스를 다시 발행해서 거래처에 보내 주세요. (발행일은 처음 날짜로 유지됩니다)</div>`:''}
+    ${po.invoice_date?`<div class="info-box" style="font-size:.85em">이 주문은 ${esc(po.invoice_date)}에 인보이스를 발행했습니다. 금액이나 품목을 수정하면 인보이스를 다시 발행하여 거래처에 전달하세요. (발행일은 처음 날짜로 유지됩니다)</div>`:''}
     <div class="fg"><label>거래처</label>
       <div style="position:relative"><input id="poCust" value="${esc(po.cn||'')}" autocomplete="off"><input type="hidden" id="poCustId" value="${po.customer_id||''}"></div>
     </div>
@@ -974,9 +1098,9 @@ window.editPO=async(id)=>{
       <div class="fg"><label>HST (%)</label><input type="number" id="poHST" value="${po.tax_hst_rate||0}" step="0.01" min="0" oninput="calcPOTotal()"></div>
       <div class="fg"><label>결제 방법</label><select id="poPay">${payOpts}</select></div>
     </div>
-    <div class="fg"><label><input type="checkbox" id="poCancel" ${po.payment_status==='Cancelled'?'checked':''} style="width:auto;margin-right:6px">주문 취소 (매출과 세금 보고서에서 제외)</label><div style="font-size:.8em;color:var(--text-muted)">입금 상태(미입금, 일부 입금, 입금 완료)는 입금 기록으로 자동 계산됩니다.</div></div>
+    <div class="fg"><label><input type="checkbox" id="poCancel" ${po.payment_status==='Cancelled'?'checked':''} style="width:auto;margin-right:6px">주문 취소 (매출과 세무 자료에서 제외)</label><div style="font-size:.8em;color:var(--text-muted)">입금 상태(미입금, 일부 입금, 입금 완료)는 입금 기록으로 자동 계산됩니다.</div></div>
     <div class="fg"><label>메모</label><input id="poNote" value="${esc(po.note)}"></div>
-    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">취소</button><button class="btn" id="savePOBtn" onclick="updatePO(${id})">저장</button></div>`);
+    <div style="text-align:right;margin-top:16px"><button class="btn gray" onclick="closeM()" style="margin-right:8px">취소</button><button class="btn" id="savePOBtn" onclick="updatePO(${id})">저장</button></div>`,'modal-lg');
 
   setTimeout(setupPoCust,100);
   if(po.customer_id)showCustPOSummary(po.customer_id);
@@ -985,7 +1109,7 @@ window.editPO=async(id)=>{
 
 window.updatePO=id=>submitPO(id);
 
-window.delPO=async(id)=>{if(!confirm('이 주문을 지울까요? 품목과 입금 기록도 함께 지워집니다.\n(지운 뒤에도 백업 · 연결 → 변경 기록에서 되돌릴 수 있습니다)'))return;
+window.delPO=async(id)=>{if(!confirm('이 주문을 삭제하시겠습니까? 품목과 입금 기록도 함께 삭제됩니다.\n(삭제 후에도 백업 · 연결의 변경 기록에서 복원할 수 있습니다)'))return;
   const r=await api.deletePO(id);if(!r.ok)alert(r.error);closeM();refreshPage();};
 
 // Payment status management — click badge to record payment
@@ -1005,28 +1129,28 @@ window.togglePayStatus=async(id,partial)=>{
   if(logs.length>0){
     logHtml=`<h4 style="margin:16px 0 8px;color:var(--text-muted)">입금 기록</h4>
       <table><tr><th>날짜</th><th>금액</th><th>메모</th><th></th></tr>
-      ${logs.map(l=>`<tr><td>${esc(l.date)}</td><td class="text-green text-bold">${fC(l.amount)}</td><td>${esc(l.note||'-')}</td><td><button class="act-btn del" onclick="delPayLog(${id},${l.id})" title="이 입금 기록 지우기">×</button></td></tr>`).join('')}</table>`;
+      ${logs.map(l=>`<tr><td>${esc(l.date)}</td><td class="text-green text-bold">${fC(l.amount)}</td><td>${esc(l.note||'-')}</td><td>${l.refund_id?'':`<button class="act-btn del" onclick="delPayLog(${id},${l.id})" title="입금 기록 삭제">×</button>`}</td></tr>`).join('')}</table>`;
   }
   const cancelled=cur==='Cancelled';
   openM(`<h3>입금 · 주문 ${id}${po.cname?` · ${esc(po.cname)}`:''}</h3>
     <div class="db-info-grid">
       <div class="db-info-item"><div class="label">합계</div><div class="value">${fC(po.total)}</div></div>
-      <div class="db-info-item"><div class="label">지금까지 받은 돈</div><div class="value text-green">${fC(paid)}</div></div>
-      <div class="db-info-item"><div class="label">남은 돈</div><div class="value text-red">${fC(remaining)}</div></div>
+      <div class="db-info-item"><div class="label">누적 입금액</div><div class="value text-green">${fC(paid)}</div></div>
+      <div class="db-info-item"><div class="label">잔액</div><div class="value text-red">${fC(remaining)}</div></div>
       <div class="db-info-item"><div class="label">상태</div><div class="value">${esc(payL(cur))}</div></div>
     </div>
     ${cancelled?'<div class="info-box warn">취소된 주문입니다. 입금을 기록해도 상태는 "취소됨"으로 남습니다.</div>':''}
     ${remaining>0?`
     ${payBtns(id,remaining)}
-    <div style="font-size:.82em;color:var(--text-muted);margin:6px 0 2px">누르면 오늘 날짜로 바로 기록됩니다. 잘못 눌렀으면 화면 아래의 [취소]를 누르세요.</div>`
-    :'<div class="info-box success" style="margin:10px 0">모두 받았습니다.</div>'}
-    <div style="margin-top:10px"><a href="#" onclick="event.preventDefault();$('#payPartial').classList.toggle('hidden');$('#payAmt').focus()">${remaining>0?'일부만 받았거나 날짜가 다를 때':'추가로 받은 돈 기록하기'}</a></div>
+    <div style="font-size:.82em;color:var(--text-muted);margin:6px 0 2px">버튼을 누르면 당일 날짜로 입금 처리됩니다. 잘못 처리한 경우 화면 하단의 [취소]를 누르세요.</div>`
+    :'<div class="info-box success" style="margin:10px 0">입금이 완료되었습니다.</div>'}
+    <div style="margin-top:10px"><a href="#" onclick="event.preventDefault();$('#payPartial').classList.toggle('hidden');$('#payAmt').focus()">${remaining>0?'부분 입금 · 입금일 지정':'추가 입금 등록'}</a></div>
     <div id="payPartial" class="${partial?'':'hidden'}" style="margin-top:8px;padding:12px;border:1px solid var(--border);border-radius:8px">
       <div class="fg-row">
-        <div class="fg"><label>받은 금액 ($) *</label><input type="number" id="payAmt" value="${remaining>0?remaining.toFixed(2):''}" step="0.01" min="0"></div>
+        <div class="fg"><label>입금액 ($) *</label><input type="number" id="payAmt" value="${remaining>0?remaining.toFixed(2):''}" step="0.01" min="0"></div>
         <div class="fg"><label>날짜 *</label><input type="date" id="payDate" value="${today()}"></div>
       </div>
-      <div class="fg"><label>메모 (선택)</label><input id="payNote" placeholder="예: 다음 주에 나머지"></div>
+      <div class="fg"><label>메모 (선택)</label><input id="payNote" placeholder="예: 잔액은 다음 주 입금 예정"></div>
       <div style="display:flex;gap:8px;justify-content:flex-end">
         ${PAY_METHODS.map((m,i)=>`<button class="btn ${i?'navy':''}" onclick="applyPayment(${id},'${m}')">${m}${i?'로':'으로'} 기록</button>`).join('')}
       </div>
@@ -1036,8 +1160,11 @@ window.togglePayStatus=async(id,partial)=>{
 };
 // 입금 메모: 받은 방법(현금/이체/체크) + 사용자가 적은 메모
 const payNote=(method,note)=>[method,String(note||'').trim()].filter(Boolean).join(' · ');
-// 한 번에 끝나는 입금: 남은 돈 전액을 오늘 날짜로 기록합니다.
+// 한 번에 끝나는 입금: 잔액 전액을 당일 날짜로 기록합니다.
 window.quickPay=async(id,method,amt)=>{
+  // 그 사이에 다른 기기에서 입금했으면 두 번 기록하지 않습니다.
+  const now=(await apiQuery("SELECT total-paid_amount as rem FROM purchase_orders WHERE id=?",[id])).data?.[0];
+  if(!now||Math.abs(now.rem-amt)>0.004){alert(now?`잔액이 ${fC(Math.max(now.rem,0))}(으)로 변경되었습니다. 다른 기기에서 먼저 처리했을 수 있습니다.\n확인한 뒤 다시 처리하세요.`:'주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)');closeM();refreshPage();return;}
   const r=await api.addPayment(id,amt,today(),payNote(method,''));
   if(!r.ok){showInlineErr(esc(r.error||'처리하지 못했습니다'));return;}
   closeM();refreshPage();
@@ -1045,22 +1172,22 @@ window.quickPay=async(id,method,amt)=>{
 };
 window.applyPayment=async(id,method)=>{
   const amt=parseFloat($('#payAmt').value)||0;
-  if(amt<=0){showInlineErr('받은 금액을 입력하세요.');return;}
+  if(amt<=0){showInlineErr('입금액을 입력하세요.');return;}
   const date=$('#payDate').value;
   if(!date){showInlineErr('날짜를 입력하세요.');return;}
   // 남은 금액보다 많이 입력하면 한 번 더 확인합니다. (자릿수를 잘못 쳤을 때를 막기 위해)
   const po=(await apiQuery("SELECT total,paid_amount FROM purchase_orders WHERE id=?",[id])).data[0];
   if(po){const remain=Math.round(((po.total||0)-(po.paid_amount||0))*100)/100;
-    if(amt-remain>0.004&&!confirm(remain>0?`받을 돈은 ${fC(remain)}인데 ${fC(amt)}를 입력하셨습니다.\n${fC(Math.round((amt-remain)*100)/100)}를 더 받은 것으로 기록됩니다. 이대로 저장할까요?`:`이 주문은 이미 다 받았습니다. 그래도 ${fC(amt)}를 추가로 기록할까요?`))return;}
+    if(amt-remain>0.004&&!confirm(remain>0?`잔액은 ${fC(remain)}인데 ${fC(amt)}를 입력했습니다.\n${fC(Math.round((amt-remain)*100)/100)}가 초과 입금으로 기록됩니다. 저장하시겠습니까?`:`이미 입금이 완료된 주문입니다. ${fC(amt)}를 추가로 등록하시겠습니까?`))return;}
   const r=await api.addPayment(id,amt,date,payNote(method,$('#payNote').value));
   if(!r.ok){showInlineErr(esc(r.error||'처리하지 못했습니다'));return;}
   closeM();refreshPage();
-  showUndo(`주문 #${id}: ${method} ${fC(amt)}을 기록했습니다.${r.remaining>0?` (남은 돈 ${fC(r.remaining)})`:''}`,()=>api.deletePayment(id,r.logId));
+  showUndo(`주문 #${id}: ${method} ${fC(amt)}을 기록했습니다.${r.remaining>0?` (잔액 ${fC(r.remaining)})`:''}`,()=>api.deletePayment(id,r.logId));
 };
 // 저장한 뒤 지금 보고 있는 화면을 새로 고칩니다.
 function refreshPage(){const e=PAGE_TABLES[_curPage];if(e&&e[1])e[1]();}
 // 방금 한 일을 되돌리는 [취소] 띠. 다음 기록을 하거나 10초가 지나면 사라집니다.
-// (사라진 뒤에도 주문의 입금 기록에서 지울 수 있습니다)
+// (사라진 뒤에도 주문의 입금 기록에서 삭제할 수 있습니다)
 let _undoTimer=null;
 function showUndo(text,undoFn){
   let bar=$('#undoBar');if(bar)bar.remove();clearTimeout(_undoTimer);
@@ -1078,7 +1205,7 @@ function showUndo(text,undoFn){
   _undoTimer=setTimeout(()=>{if(bar.isConnected)bar.remove();},10000);
 }
 window.delPayLog=async(poId,logId)=>{
-  if(!confirm('이 입금 기록을 지울까요?\n(지운 뒤에도 백업 · 연결 → 변경 기록에서 되돌릴 수 있습니다)'))return;
+  if(!confirm('이 입금 기록을 삭제하시겠습니까?\n(삭제 후에도 백업 · 연결의 변경 기록에서 복원할 수 있습니다)'))return;
   const r=await api.deletePayment(poId,logId);
   if(!r.ok){alert(r.error);return;}
   refreshPage();
@@ -1089,7 +1216,7 @@ window.delPayLog=async(poId,logId)=>{
 window.genInvoice=async(id)=>{
   const po=(await apiQuery("SELECT po.*,COALESCE(c.base_name,c.name) as cn,c.phone as cph,c.address as caddr FROM purchase_orders po LEFT JOIN customers c ON po.customer_id=c.id WHERE po.id=?",[id])).data[0];
   if(!po)return;
-  const items=(await apiQuery("SELECT pi.* FROM po_items pi WHERE pi.po_id=?",[id])).data;
+  const items=(await apiQuery("SELECT pi.* FROM po_items pi WHERE pi.po_id=? ORDER BY pi.id",[id])).data;
   const ci=(await apiQuery("SELECT * FROM company_info WHERE id=1")).data[0]||{};
 
   const disType=po.discount_type||'$';
@@ -1134,7 +1261,7 @@ window.genInvoice=async(id)=>{
     </div>
     <table>
       <tr><th>#</th><th>Product</th><th class="text-right">Qty</th><th class="text-right">Unit Price</th><th class="text-right">Subtotal</th></tr>
-      ${items.map((it,i)=>`<tr><td>${i+1}</td><td>${esc(it.product_name)}</td><td class="text-right">${it.qty}</td><td class="text-right">${fC(it.price)}</td><td class="text-right">${fC(it.total)}</td></tr>`).join('')}
+      ${items.map((it,i)=>`<tr><td>${i+1}</td><td>${esc(it.product_name)}${po.tax_hst>0&&!it.taxable?' <span style="color:#4A556F;font-size:11px">(no HST)</span>':''}</td><td class="text-right">${it.qty}</td><td class="text-right">${fC(it.price)}</td><td class="text-right">${fC(it.total)}</td></tr>`).join('')}
     </table>
     <div class="totals">
       <div class="totals-row"><span>Subtotal</span><span>${fC(po.subtotal)}</span></div>
@@ -1163,7 +1290,7 @@ async function loadExpense(){destroyCharts();$('#hd').innerText='지출';
   $('#ct').innerHTML=`<div class="filter-bar">
       <div class="fg"><label>시작일</label><input type="date" id="expFrom" value="${_f.exp.from}"></div>
       <div class="fg"><label>종료일</label><input type="date" id="expTo" value="${_f.exp.to}"></div>
-      <div class="fg" style="flex:1"><label>검색 (지출 이름)</label><input id="expSrch" placeholder="지출 이름" value="${esc(_f.exp.sr)}"></div>
+      <div class="fg" style="flex:1"><label>검색 (지출명)</label><input id="expSrch" placeholder="지출명" value="${esc(_f.exp.sr)}"></div>
       <div class="fg"><label>항목</label><select id="expCatF" onchange="refreshExp(1)"><option value="">전체</option><option value="-"${_f.exp.cat==='-'?' selected':''}>미분류만</option>${EXP_CATS.map(e=>`<option value="${e[0]}"${_f.exp.cat===e[0]?' selected':''}>${e[0]} ${esc(e[1])}</option>`).join('')}</select></div>
       <button class="btn" onclick="refreshExp(1)">조회</button>
     </div>
@@ -1185,10 +1312,10 @@ window.openAiReceipts=async()=>{
   const st=await api.aiSettingsGet();
   const usage=st.ok?st.usage:{count:0,limit:500};
   openM(`<h3>영수증 자동 입력</h3>
-    ${`<div class="info-box" style="font-size:.85em"><strong>컴퓨터에서 사진 선택</strong>: 영수증 사진을 고릅니다. Ctrl이나 Shift를 누른 채 클릭하면 여러 장을 한 번에 고를 수 있고, 한 장씩 차례로 인식합니다.<br>
-      휴대폰 앱에서 찍은 영수증도 이 목록에 나타납니다. 확인 대기 목록은 휴대폰과 다른 컴퓨터에서도 이어서 확인할 수 있습니다.<br>
+    ${`<div class="info-box" style="font-size:.85em"><strong>컴퓨터에서 사진 선택</strong>: 영수증 사진을 선택합니다. Ctrl이나 Shift를 누른 채 클릭하면 여러 장을 한 번에 선택할 수 있고, 한 장씩 차례로 인식합니다.<br>
+      휴대폰 앱에서 촬영한 영수증도 이 목록에 나타납니다. 확인 대기 목록은 휴대폰과 다른 컴퓨터에서도 이어서 확인할 수 있습니다.<br>
       인식 결과를 확인하고 저장하면 지출이 만들어지고 영수증 사진이 함께 연결됩니다. 이번 달 사용 ${usage.count} / ${usage.limit}장</div>
-    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn" onclick="aiImport()">컴퓨터에서 사진 선택 (여러 장 가능)</button><button class="btn gray" onclick="renderAiDrafts()" title="휴대폰에서 올린 영수증을 불러옵니다">새로 고침</button></div>`}
+    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn" onclick="aiImport()">컴퓨터에서 사진 선택 (여러 장 가능)</button><button class="btn gray" onclick="renderAiDrafts()" title="휴대폰에서 등록한 영수증을 불러옵니다">새로 고침</button></div>`}
     <div id="aiProg"></div><div id="aiRes"></div>
     <div id="aiDrafts"><div class="loading">불러오는 중...</div></div>
     <div style="text-align:right;margin-top:12px"><button class="btn gray" onclick="closeM();refreshExp(1);refreshAiBadge()">닫기</button></div>`,'modal-lg');
@@ -1207,15 +1334,17 @@ window.aiRetry=async(id)=>{
   if(!r.ok)alert('다시 인식하지 못했습니다.\n'+(r.error||''));
   renderAiDrafts();refreshAiBadge();
 };
+let _aiPg=1;window.aiPage=pg=>{_aiPg=pg;renderAiDrafts();};
 async function renderAiDrafts(){
   const el=$('#aiDrafts');if(!el)return;
   const r=await api.aiDraftsList();
   if(!r.ok){el.innerHTML=`<div class="info-box err">${esc(r.error)}</div>`;return;}
   if(!r.drafts.length){el.innerHTML='<p style="color:var(--text-muted);text-align:center;padding:16px">확인 대기 중인 영수증이 없습니다.</p>';return;}
-  const head=`<div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0 8px"><strong>확인 대기 ${r.drafts.length}건</strong><button class="btn gray" onclick="aiCancelAll()" title="확인 대기 중인 영수증을 모두 가져오기 전으로 되돌립니다">전체 가져오기 취소</button></div>`;
+  const dtot=r.drafts.length,DP=pageOf(r.drafts,_aiPg,10);_aiPg=DP.cur;r.drafts=DP.rows;
+  const head=`<div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0 8px"><strong>확인 대기 ${dtot}건</strong><button class="btn gray" onclick="aiCancelAll()" title="확인 대기 중인 영수증의 가져오기를 모두 취소합니다">전체 가져오기 취소</button></div>`;
   for(const d of r.drafts){let it=[];try{it=JSON.parse(d.items_json||'[]')||[];}catch(e){}_aiItems[d.id]=it;}
-  // 같은 가게(지출 이름)로 마지막에 고른 항목을 미리 채웁니다.
-  // 비슷한 가게의 지난 지출로 지출 이름과 항목을 미리 채웁니다. (예: 'H MART #123'은 'H Mart'와 같은 가게)
+  // 같은 가게(지출명)로 마지막에 고른 항목을 미리 채웁니다.
+  // 비슷한 가게의 기존 지출로 지출명과 항목을 미리 채웁니다. (예: 'H MART #123'은 'H Mart'와 같은 가게)
   _aiSug=await loadSuggester();
   const nameOf=d=>{const n=d.name||d.merchant||'';if(n&&n!==d.merchant)return n;return _aiSug({merchant:d.merchant}).name||n;};
   const catOf=d=>_aiSug({name:nameOf(d),merchant:d.merchant}).category;
@@ -1224,11 +1353,11 @@ async function renderAiDrafts(){
       <div style="font-size:.75em;color:var(--text-muted);word-break:break-all;margin-top:4px">${esc(d.source_name)}</div></div>
     <div style="flex:1;min-width:0">
       ${d.error?`<div class="info-box err" style="font-size:.85em">${esc(d.error)}<br>직접 입력해서 저장하거나 <button class="btn gray" style="padding:2px 10px;font-size:.95em" onclick="aiRetry(${d.id})">다시 인식</button>을 누르세요.</div>`
-        :(!d.merchant&&!d.subtotal&&!d.warnings?`<div class="info-box" style="font-size:.85em">아직 인식 결과가 없습니다. (휴대폰에서 방금 올렸다면 잠시 뒤 새로 고침) <button class="btn gray" style="padding:2px 10px;font-size:.95em" onclick="aiRetry(${d.id})">다시 인식</button></div>`:'')}
+        :(!d.merchant&&!d.subtotal&&!d.warnings?`<div class="info-box" style="font-size:.85em">아직 인식 결과가 없습니다. (휴대폰에서 방금 등록했다면 잠시 후 새로 고침) <button class="btn gray" style="padding:2px 10px;font-size:.95em" onclick="aiRetry(${d.id})">다시 인식</button></div>`:'')}
       ${d.warnings?`<div class="info-box warn" style="font-size:.85em">${esc(d.warnings).replace(/\n/g,'<br>')}</div>`:''}
       <div class="fg-row">
-        <div class="fg"><label>지출 이름 *</label><input id="aiN${d.id}" value="${esc(nameOf(d))}" onchange="aiNameChanged(${d.id})"></div>
-        <div class="fg"><label>항목 (T2125)</label><select id="aiC${d.id}">${catOptions(catOf(d))}</select></div>
+        <div class="fg"><label>지출명 *</label><input id="aiN${d.id}" value="${esc(nameOf(d))}" onchange="aiNameChanged(${d.id})"></div>
+        <div class="fg"><label>비용 항목 (T2125)</label><select id="aiC${d.id}">${catOptions(catOf(d))}</select></div>
         <div class="fg"><label>날짜 *</label><input type="date" id="aiDt${d.id}" value="${esc(d.date)}"></div>
       </div>
       <div class="fg-row">
@@ -1237,56 +1366,66 @@ async function renderAiDrafts(){
         <div class="fg"><label>HST ($)</label><input type="number" step="0.01" id="aiT${d.id}" value="${d.tax}" oninput="aiTotal(${d.id})"></div>
       </div>
       <div style="font-size:.9em;margin:-4px 0 8px">입력 합계: <strong id="aiSum${d.id}"></strong> <span id="aiSumChk${d.id}"></span></div>
-      <details class="fg"><summary style="cursor:pointer;font-size:.85em;color:var(--text-muted)">품목 <span id="aiItN${d.id}"></span> (기록용, 세금 계산에는 쓰지 않음)</summary><div id="aiIt${d.id}" style="margin-top:6px"></div></details>
+      <details class="fg"><summary style="cursor:pointer;font-size:.85em;color:var(--text-muted)">품목 <span id="aiItN${d.id}"></span> (기록용, 세금 계산에 미반영)</summary><div id="aiIt${d.id}" style="margin-top:6px"></div></details>
       <div class="fg"><label>메모</label><input id="aiNo${d.id}" value="${esc(d.merchant?'가맹점: '+d.merchant:'')}"></div>
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center">
-        <span style="font-size:.85em;color:var(--text-muted)">영수증에 찍힌 합계: <strong id="aiRT${d.id}" data-v="${Number(d.total)||0}">${fC(d.total)}</strong></span>
-        <span><button class="btn gray" onclick="aiCancel(${d.id})" title="올린 사진과 인식 결과를 지웁니다. 나중에 같은 사진을 다시 가져올 수 있습니다">가져오기 취소</button> <button class="btn" onclick="aiSave(${d.id})">저장</button></span>
+        <span style="font-size:.85em;color:var(--text-muted)">영수증 합계: <strong id="aiRT${d.id}" data-v="${Number(d.total)||0}">${fC(d.total)}</strong></span>
+        <span><button class="btn gray" onclick="aiCancel(${d.id})" title="등록한 사진과 인식 결과를 삭제합니다. 나중에 같은 사진을 다시 가져올 수 있습니다">가져오기 취소</button> <button class="btn" onclick="aiSave(${d.id})">저장</button></span>
       </div>
     </div></div>`).join('');
+  if(dtot>10)el.insertAdjacentHTML('beforeend',renderPager(dtot,DP.cur,'aiPage',10));
   r.drafts.forEach(d=>{aiItemsRender(d.id);aiTotal(d.id);});
 }
 // HST %를 바꾸면 세전 금액에 세율을 곱해 HST 금액을 다시 계산합니다.
 window.aiRecalc=id=>{
   const a=parseFloat($('#aiA'+id).value)||0,r=parseFloat($('#aiR'+id).value)||0;
-  $('#aiT'+id).value=(Math.round(a*r)/100).toFixed(2);aiTotal(id);
+  $('#aiT'+id).value=r2(a*r/100).toFixed(2);aiTotal(id);
 };
-// 세전 금액 + HST가 영수증에 찍힌 합계와 같은지 보여 줍니다.
+// 세전 금액 + HST가 영수증 합계와 같은지 표시합니다.
 window.aiTotal=id=>{
   const a=parseFloat($('#aiA'+id)?.value)||0,t=parseFloat($('#aiT'+id)?.value)||0,rt=Number($('#aiRT'+id)?.dataset.v)||0;
   const sum=r2(a+t),el=$('#aiSum'+id),ck=$('#aiSumChk'+id);if(!el)return;
   el.textContent=fC(sum);
   ck.innerHTML=!rt?'':(Math.abs(sum-rt)<0.015?'<span class="text-green">영수증 합계와 같음</span>':`<span class="text-red">영수증 합계(${fC(rt)})와 ${fC(r2(sum-rt))} 차이</span>`);
+  aiItemSum(id);
 };
 
 // ---- 품목 라인 (기록용) ----
 const _aiItems={};
-const r2=n=>Math.round((Number(n)||0)*100)/100;
+// 소수 계산 오차(예: 1.005가 1.00499…로 저장됨) 때문에 DB와 1센트 어긋나지 않도록 아주 작은 값을 더해 반올림합니다.
+const r2=n=>{const v=Number(n)||0;return Math.sign(v)*Math.round(Math.abs(v)*100+1e-6)/100;};
 window.aiItemsRender=id=>{
   const box=$('#aiIt'+id);if(!box)return;
   const items=_aiItems[id]||[];
   const n=$('#aiItN'+id);if(n)n.textContent=`${items.length}줄`;
-  const sum=r2(items.reduce((s,i)=>s+(Number(i.amount)||0),0));
-  box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:60px">수량</th><th style="width:90px">금액</th><th style="width:40px"></th></tr>
-    ${items.length===0?'<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">인식된 품목이 없습니다.</td></tr>':''}
+box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:70px">수량</th><th style="width:90px">단가</th><th style="width:95px">금액</th><th style="width:40px"></th></tr>
+    ${items.length===0?'<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">인식된 품목이 없습니다.</td></tr>':''}
     ${items.map((it,k)=>`<tr>
       <td>${k+1}</td>
       <td><input value="${esc(it.description)}" oninput="aiItemSet(${id},${k},'description',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
-      <td><input type="number" step="0.01" value="${it.qty}" oninput="aiItemSet(${id},${k},'qty',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
-      <td><input type="number" step="0.01" value="${it.amount}" oninput="aiItemSet(${id},${k},'amount',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
-      <td><button class="act-btn del" onclick="aiItemDel(${id},${k})" title="줄 삭제 (긴 영수증에서 두 번 잡힌 줄 등)">×</button></td>
+      <td><input type="number" step="any" value="${it.qty}" oninput="aiItemSet(${id},${k},'qty',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><input type="number" step="0.01" id="aiU${id}_${k}" value="${it.unitPrice||0}" oninput="aiItemSet(${id},${k},'unitPrice',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><input type="number" step="0.01" id="aiM${id}_${k}" value="${it.amount}" oninput="aiItemSet(${id},${k},'amount',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
+      <td><button class="act-btn del" onclick="aiItemDel(${id},${k})" title="항목 삭제 (중복 인식된 품목 등)">×</button></td>
     </tr>`).join('')}</table></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:.85em">
-      <span>라인 합계 <strong>${fC(sum)}</strong></span>
-      <button class="act-btn" onclick="aiItemAdd(${id})">+ 줄 추가</button>
+      <span id="aiItSum${id}"></span>
+      <button class="act-btn" onclick="aiItemAdd(${id})">+ 품목 추가</button>
     </div>`;
+  aiItemSum(id);
 };
-window.aiItemSet=(id,k,f,v,rerender)=>{
+// 수량이나 단가를 바꾸면 금액을, 금액을 바꾸면 단가를 다시 계산합니다. (지출 수정 화면과 같은 규칙)
+window.aiItemSet=(id,k,f,v)=>{
   const it=(_aiItems[id]||[])[k];if(!it)return;
-  if(f==='description')it.description=v;else it[f]=r2(v);
-  if((f==='qty'||f==='amount')&&it.qty)it.unitPrice=r2(it.amount/it.qty);
-  if(rerender)aiItemsRender(id);
+  if(f==='description'){it.description=v;return;}
+  it[f]=f==='qty'?Math.round((parseFloat(v)||0)*1000)/1000:r2(v);
+  if(f!=='amount'){it.amount=r2((Number(it.qty)||0)*(Number(it.unitPrice)||0));const a=$(`#aiM${id}_${k}`);if(a)a.value=it.amount;}
+  else if(it.qty){it.unitPrice=r2(it.amount/it.qty);const u=$(`#aiU${id}_${k}`);if(u)u.value=it.unitPrice;}
+  aiItemSum(id);
 };
+window.aiItemSum=id=>{const el=$('#aiItSum'+id);if(!el)return;const l=_aiItems[id]||[],sum=r2(l.reduce((s,i)=>s+(Number(i.amount)||0),0)),diff=r2(sum-(parseFloat($('#aiA'+id)?.value)||0));
+  el.innerHTML=`품목 합계 <strong>${fC(sum)}</strong>${l.length&&Math.abs(diff)>0.005?` · 세전 금액과 <span class="text-red">${fC(diff)}</span> 차이 <button class="act-btn" onclick="aiUseSum(${id})">세전 금액에 반영</button>`:''}`;};
+window.aiUseSum=id=>{$('#aiA'+id).value=r2((_aiItems[id]||[]).reduce((s,i)=>s+(Number(i.amount)||0),0)).toFixed(2);aiTotal(id);aiItemSum(id);};
 window.aiItemAdd=id=>{(_aiItems[id]=_aiItems[id]||[]).push({description:'',qty:1,unitPrice:0,amount:0});aiItemsRender(id);};
 window.aiItemDel=(id,k)=>{(_aiItems[id]||[]).splice(k,1);aiItemsRender(id);};
 let _aiSug=()=>({name:'',category:''});
@@ -1299,13 +1438,13 @@ window.aiSave=async(id)=>{
   refreshAiBadge();
 };
 window.aiCancel=async(id)=>{
-  if(!confirm('이 영수증 가져오기를 취소할까요?\n올린 사진과 인식 결과를 지웁니다. (컴퓨터에 있는 원본 사진은 그대로 남습니다)'))return;
+  if(!confirm('이 영수증 가져오기를 취소하시겠습니까?\n등록한 사진과 인식 결과를 삭제합니다. (컴퓨터의 원본 사진은 유지됩니다)'))return;
   const r=await api.aiDraftCancel(id);
   if(!r.ok){showInlineErr(esc(r.error||'취소하지 못했습니다'));return;}
   renderAiDrafts();refreshAiBadge();
 };
 window.aiCancelAll=async()=>{
-  if(!confirm('확인 대기 중인 영수증을 모두 가져오기 전으로 되돌릴까요?'))return;
+  if(!confirm('확인 대기 중인 영수증의 가져오기를 모두 취소하시겠습니까?'))return;
   const r=await api.aiDraftsCancelAll();
   if(!r.ok){showInlineErr(esc(r.error||'취소하지 못했습니다'));return;}
   $('#aiRes').innerHTML=r.failed.length?`<div class="info-box warn">${r.cancelled}건 취소, ${r.failed.length}건은 취소하지 못했습니다: ${esc(r.failed.join(', '))}. 잠시 뒤 다시 시도하세요.</div>`:`<div class="info-box success">${r.cancelled}건의 가져오기를 취소했습니다.</div>`;
@@ -1324,15 +1463,15 @@ window.refreshExp=async(pg)=>{if(!$('#expT'))return;
   const off=(_expPg-1)*PG;
   const exps=(await apiQuery(`SELECT e.*,(SELECT COUNT(*) FROM expense_items i WHERE i.expense_id=e.id) AS item_cnt FROM expenses e WHERE ${w} ORDER BY e.date DESC,e.id DESC LIMIT ${PG} OFFSET ${off}`,p)).data;
 
-  $('#expT').innerHTML=`<div class="summary-row"><div class="summary-item"><div class="label">지출 합계 (HST 제외)</div><div class="value">${fC(sm.t)}</div></div><div class="summary-item"><div class="label">낸 HST</div><div class="value">${fC(sm.h)}</div></div><div class="summary-item"><div class="label">건수</div><div class="value">${fN(tot)}</div></div></div>
-    <table><tr><th>날짜</th><th>지출 이름</th><th>항목</th><th>금액</th><th>HST</th><th>합계</th><th>메모</th><th>영수증</th><th>관리</th></tr>
-    ${exps.length===0?'<tr><td colspan="9" style="text-align:center;color:var(--text-muted)">지출 기록이 없습니다.</td></tr>':''}
+  $('#expT').innerHTML=`<div class="summary-row"><div class="summary-item"><div class="label">지출 합계 (HST 제외)</div><div class="value">${fC(sm.t)}</div></div><div class="summary-item"><div class="label">매입 HST</div><div class="value">${fC(sm.h)}</div></div><div class="summary-item"><div class="label">건수</div><div class="value">${fN(tot)}</div></div></div>
+    <table><tr><th>날짜</th><th>지출명</th><th>항목</th><th>금액</th><th>HST</th><th>합계</th><th>메모</th><th>영수증</th><th>관리</th></tr>
+    ${exps.length===0?'<tr><td colspan="9" style="text-align:center;color:var(--text-muted)">지출 내역이 없습니다.</td></tr>':''}
     ${exps.map(e=>`<tr>
       <td>${esc(e.date)}</td>
-      <td class="text-bold">${esc(e.name)}${e.item_cnt?` <button class="act-btn" onclick="viewExpItems(${e.id})" title="영수증 품목 보기">품목 ${e.item_cnt}</button>`:''}</td>
+      <td class="text-bold">${esc(e.name)}${e.amount<0||e.tax_hst<0?' <span class="badge badge-green">매입 환불</span>':''}${e.item_cnt?` <button class="act-btn" onclick="viewExpItems(${e.id})" title="영수증 품목 보기">품목 ${e.item_cnt}</button>`:''}</td>
       <td style="font-size:.85em">${e.category?esc(catL(e.category)):'<span class="badge badge-orange">미분류</span>'}</td>
       <td>${fC(e.amount)}</td>
-      <td>${(e.tax_hst||0)>0?fC(e.tax_hst):'—'}</td>
+      <td>${e.tax_hst?fC(e.tax_hst):'-'}</td>
       <td class="text-bold">${fC(e.amount+(e.tax_hst||0))}</td>
       <td>${esc(e.note||'-')}</td>
       <td>${e.receipt_path?e.receipt_path.split('|').filter(p=>p).map((p,i)=>`<button class="act-btn" data-rp="${encodeURIComponent(p)}" onclick="openReceipt(decodeURIComponent(this.dataset.rp))">사진 ${i+1}</button>`).join(' '):'<span style="color:var(--text-light)">-</span>'}</td>
@@ -1352,7 +1491,7 @@ window.viewExpItems=async(id)=>{
     ${items.map(i=>`<tr><td>${i.line_no}</td><td>${esc(i.description)}</td><td>${fN(i.qty)}</td><td>${fC(i.unit_price)}</td><td>${fC(i.amount)}</td></tr>`).join('')}
     <tr style="font-weight:bold;background:var(--bg-light,#f5f5f5)"><td></td><td>합계</td><td></td><td></td><td>${fC(sum)}</td></tr></table>
     <div style="font-size:.85em;color:var(--text-muted);margin-top:6px">세금은 영수증의 HST 총액(${fC(e.tax_hst||0)})으로 지출에 저장되어 있습니다.</div>`}
-    ${Math.abs(sum-e.amount)>0.005?`<div class="info-box warn" style="font-size:.85em;margin-top:8px">품목 합계(${fC(sum)})와 지출 금액(${fC(e.amount)})이 다릅니다. 영수증의 할인이나 빠진 줄 때문일 수 있습니다.</div>`:''}
+    ${Math.abs(sum-e.amount)>0.005?`<div class="info-box warn" style="font-size:.85em;margin-top:8px">품목 합계(${fC(sum)})와 지출 금액(${fC(e.amount)})이 다릅니다. 영수증의 할인 또는 누락된 품목이 원인일 수 있습니다.</div>`:''}
     <div style="text-align:right;margin-top:14px"><button class="btn gray" onclick="closeM()">닫기</button></div>`,'modal-lg');
 };
 
@@ -1364,30 +1503,33 @@ let _expItems=[];
 let _expReceipts=[];
 async function openExpenseModal(id){
   const e=id?(await apiQuery("SELECT * FROM expenses WHERE id=?",[id])).data[0]:null;
-  if(id&&!e){alert('지출 기록을 찾지 못했습니다. (다른 곳에서 지웠을 수 있습니다)');return;}
+  if(id&&!e){alert('지출 내역을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)');return;}
   const ci=e?{}:((await apiQuery("SELECT tax_hst FROM company_info WHERE id=1")).data[0]||{});
   _expItems=id?(await apiQuery("SELECT description,qty,unit_price,amount,taxable,hst FROM expense_items WHERE expense_id=? ORDER BY line_no,id",[id])).data.map(i=>({...i})):[];
   _expReceipts=e&&e.receipt_path?e.receipt_path.split('|').filter(p=>p).map(p=>({path:p,filename:p.split(/[\\/]/).pop()})):[];
-  const amt=e?e.amount:0,hstR=e?(e.tax_hst_rate||0):(ci.tax_hst||0),hst=e?(e.tax_hst||0):0;
-  openM(`<h3>${id?'지출 수정':'지출 추가'}</h3><input type="hidden" id="editVer" value="${e?(e.row_version??''):''}">
-    <div class="fg-row"><div class="fg" style="flex:2"><label>지출 이름 *</label><input id="expN" value="${esc(e?e.name:'')}" onchange="expNameChanged()"></div>
-      <div class="fg" style="flex:2"><label>항목 (T2125)</label><select id="expCat">${catOptions(e?e.category||'':'')}</select></div></div>
+  const back=!!e&&(e.amount<0||e.tax_hst<0);
+  const amt=e?Math.abs(e.amount):0,hst=e?Math.abs(e.tax_hst||0):0,rate=e?(e.tax_hst_rate||0):0,hstR=r2(amt*rate/100)===r2(hst)?rate:0,stdR=ci.tax_hst||0;
+  const stdBtn=stdR>0?`<button type="button" class="act-btn" style="margin-top:6px" onclick="$('#expHST').value=${stdR};expRateChanged()">전액 과세 ${stdR}% 적용</button>`:'';
+  openM(`<h3>${id?'지출 수정':'지출 등록'}</h3><input type="hidden" id="editVer" value="${e?(e.row_version??''):''}">
+    <div class="fg"><label>거래 유형</label><select id="expBack" style="max-width:320px" onchange="calcExpTotal()"><option value="">지출</option><option value="1" ${back?'selected':''}>매입 환불 (반품 등으로 환불받은 금액)</option></select></div>
+    <div class="fg-row"><div class="fg" style="flex:2"><label>지출명 *</label><input id="expN" value="${esc(e?e.name:'')}" onchange="expNameChanged()"></div>
+      <div class="fg" style="flex:2"><label>비용 항목 (T2125)</label><select id="expCat">${catOptions(e?e.category||'':'')}</select></div></div>
     <div class="fg-row">
-      <div class="fg"><label>금액 ($, 세금 제외) *</label><input type="number" id="expA" value="${amt}" step="0.01" oninput="expRateChanged()"></div>
+      <div class="fg"><label>금액 ($, 세금 제외) *</label><input type="number" id="expA" value="${amt||''}" step="0.01" oninput="expAmtChanged()"></div>
       <div class="fg"><label>날짜 *</label><input type="date" id="expD" value="${esc(e?e.date:today())}"></div>
     </div>
     <div class="fg-row">
-      <div class="fg"><label>HST (%)</label><input type="number" id="expHST" value="${hstR}" step="0.01" min="0" oninput="expRateChanged()"></div>
-      <div class="fg"><label>HST ($)</label><input type="number" id="expHSTAmt" value="${id?Number(hst).toFixed(2):(Math.round(amt*hstR)/100).toFixed(2)}" step="0.01" min="0" oninput="calcExpTotal()"></div>
+      <div class="fg"><label>HST (%)</label><input type="number" id="expHST" value="${hstR||''}" placeholder="0" step="0.01" min="0" oninput="expRateChanged()">${stdBtn}</div>
+      <div class="fg"><label>HST ($)</label><input type="number" id="expHSTAmt" value="${id?Number(hst).toFixed(2):r2(amt*hstR/100).toFixed(2)}" step="0.01" min="0" oninput="expHstTyped()"><div class="hint">영수증에 표시된 HST 금액을 입력하세요. 기본 식료품처럼 HST가 없는 매입은 0으로 둡니다.</div></div>
     </div>
     <div id="expTotalArea"></div>
-    <details class="fg" id="expItemsBox" ${_expItems.length?'open':''}><summary style="cursor:pointer;font-weight:bold;font-size:.9em">품목 <span id="expItemsN"></span> <span style="font-weight:normal;color:var(--text-muted)">(선택 · 기록용, 세금 계산에는 쓰지 않음)</span></summary><div id="expItems" style="margin-top:6px"></div></details>
+    <details class="fg" id="expItemsBox" ${_expItems.length?'open':''}><summary style="cursor:pointer;font-weight:bold;font-size:.9em">품목 <span id="expItemsN"></span> <span style="font-weight:normal;color:var(--text-muted)">(선택 · 기록용, 세금 계산에 미반영)</span></summary><div id="expItems" style="margin-top:6px"></div></details>
     <div class="fg"><label>메모</label><input id="expNote" value="${esc(e?e.note:'')}"></div>
     <div class="fg"><label>영수증 사진 (${_expReceipts.length}장)</label>
       <div style="display:flex;gap:8px;align-items:center">
         <input id="expReceipt" readonly value="${esc(_expReceipts.map(f=>f.filename).join(', '))}" placeholder="선택한 파일이 없습니다" style="flex:1">
         ${_expReceipts.length?`<button class="btn gray" onclick="openExpReceipts()" title="영수증 사진 열기">보기</button>`:''}
-        <button class="btn" onclick="uploadExpReceipt()">사진 올리기</button>
+        <button class="btn" onclick="uploadExpReceipt()">사진 첨부</button>
       </div>
     </div>
     <input type="hidden" id="expReceiptPath" value="${esc(e?(e.receipt_path||''):'')}">
@@ -1410,15 +1552,19 @@ window.uploadExpReceipt=async()=>{
   }
 };
 
-// HST %나 금액을 바꾸면 HST 금액을 세전 금액 × 세율로 다시 계산합니다. HST 금액은 직접 고칠 수도 있습니다.
+// HST %나 금액을 바꾸면 HST 금액을 세전 금액 × 세율로 다시 계산합니다. HST 금액은 직접 수정할 수도 있습니다.
 window.expRateChanged=()=>{
   const amt=parseFloat($('#expA')?.value)||0,r=parseFloat($('#expHST')?.value)||0;
-  $('#expHSTAmt').value=(Math.round(amt*r)/100).toFixed(2);calcExpTotal();
+  $('#expHSTAmt').value=r2(amt*r/100).toFixed(2);calcExpTotal();
 };
+// 금액을 수정하면: 세율을 정해 두었을 때만 HST를 다시 계산합니다. 직접 입력한 HST 금액은 바꾸지 않습니다.
+window.expAmtChanged=()=>{if((parseFloat($('#expHST')?.value)||0)>0)expRateChanged();else calcExpTotal();};
+// HST 금액을 직접 수정하면 세율은 비웁니다. (과세와 비과세가 섞인 영수증은 세율로 계산하면 틀립니다)
+window.expHstTyped=()=>{$('#expHST').value='';calcExpTotal();};
 window.calcExpTotal=()=>{
   const amt=parseFloat($('#expA')?.value)||0,hst=parseFloat($('#expHSTAmt')?.value)||0;
   const el=$('#expTotalArea');
-  if(el)el.innerHTML=`<div class="sale-items-total" style="margin-bottom:8px">금액 ${fC(amt)}${hst>0?` + HST ${fC(hst)}`:''} = <strong>합계 ${fC(r2(amt+hst))}</strong></div>`;
+  if(el)el.innerHTML=`<div class="sale-items-total" style="margin-bottom:8px">금액 ${fC(amt)}${hst>0?` + HST ${fC(hst)}`:''} = <strong>${$('#expBack')?.value?'환불 합계':'합계'} ${fC(r2(amt+hst))}</strong>${$('#expBack')?.value?'<br>지출 합계와 매입 HST에서 차감됩니다.':''}</div>`;
   expItemsSum();
 };
 
@@ -1426,18 +1572,18 @@ function renderExpItems(){
   const box=$('#expItems');if(!box)return;
   const n=$('#expItemsN');if(n)n.textContent=_expItems.length?`${_expItems.length}줄`:'';
   box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em;table-layout:fixed;width:100%"><tr><th style="width:28px">#</th><th>품목</th><th style="width:70px">수량</th><th style="width:90px">단가</th><th style="width:95px">금액</th><th style="width:40px"></th></tr>
-    ${_expItems.length?'':'<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">품목이 없습니다. 필요하면 줄을 추가하세요.</td></tr>'}
+    ${_expItems.length?'':'<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">등록된 품목이 없습니다. 필요한 경우 품목을 추가하세요.</td></tr>'}
     ${_expItems.map((it,k)=>`<tr>
       <td>${k+1}</td>
       <td><input value="${esc(it.description)}" oninput="expItemSet(${k},'description',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
       <td><input type="number" step="0.01" value="${it.qty}" oninput="expItemSet(${k},'qty',this.value)" style="padding:4px;width:100%;box-sizing:border-box"></td>
       <td><input type="number" step="0.01" value="${it.unit_price}" oninput="expItemSet(${k},'unit_price',this.value)" style="padding:4px;width:100%;box-sizing:border-box" id="expIU${k}"></td>
       <td><input type="number" step="0.01" value="${it.amount}" oninput="expItemSet(${k},'amount',this.value)" style="padding:4px;width:100%;box-sizing:border-box" id="expIA${k}"></td>
-      <td><button class="act-btn del" onclick="expItemDel(${k})" title="줄 삭제">×</button></td>
+      <td><button class="act-btn del" onclick="expItemDel(${k})" title="품목 삭제">×</button></td>
     </tr>`).join('')}</table></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:.85em">
       <span id="expItemsSum"></span>
-      <button class="act-btn" onclick="expItemAdd()">+ 줄 추가</button>
+      <button class="act-btn" onclick="expItemAdd()">+ 품목 추가</button>
     </div>`;
   expItemsSum();
 }
@@ -1445,7 +1591,7 @@ function renderExpItems(){
 window.expItemSet=(k,f,v)=>{
   const it=_expItems[k];if(!it)return;
   if(f==='description'){it.description=v;return;}
-  it[f]=r2(v);
+  it[f]=f==='qty'?Math.round((parseFloat(v)||0)*1000)/1000:r2(v);
   if(f==='qty'||f==='unit_price'){it.amount=r2((Number(it.qty)||0)*(Number(it.unit_price)||0));const a=$('#expIA'+k);if(a)a.value=it.amount;}
   else if(f==='amount'&&it.qty){it.unit_price=r2(it.amount/it.qty);const u=$('#expIU'+k);if(u)u.value=it.unit_price;}
   expItemsSum();
@@ -1456,29 +1602,29 @@ function expItemsSum(){
   const el=$('#expItemsSum');if(!el)return;
   if(!_expItems.length){el.innerHTML='';return;}
   const sum=r2(_expItems.reduce((s,i)=>s+(Number(i.amount)||0),0)),amt=parseFloat($('#expA')?.value)||0,diff=r2(sum-amt);
-  el.innerHTML=`라인 합계 <strong>${fC(sum)}</strong>${Math.abs(diff)>0.005?` · 금액과 <span class="text-red">${fC(diff)}</span> 차이 (할인이나 빠진 줄) <button class="act-btn" onclick="expUseLineSum()">금액을 라인 합계로 바꾸기</button>`:' · <span class="text-green">금액과 같음</span>'}`;
+  el.innerHTML=`품목 합계 <strong>${fC(sum)}</strong>${Math.abs(diff)>0.005?` · 금액과 <span class="text-red">${fC(diff)}</span> 차이 (할인 또는 누락 품목) <button class="act-btn" onclick="expUseLineSum()">금액을 품목 합계로 바꾸기</button>`:' · <span class="text-green">금액과 같음</span>'}`;
 }
-window.expUseLineSum=()=>{$('#expA').value=r2(_expItems.reduce((s,i)=>s+(Number(i.amount)||0),0)).toFixed(2);expRateChanged();};
+window.expUseLineSum=()=>{$('#expA').value=r2(_expItems.reduce((s,i)=>s+(Number(i.amount)||0),0)).toFixed(2);expAmtChanged();};
 
-// 지출 이름을 바꾸면, 항목이 비어 있을 때 비슷한 가게나 이름으로 마지막에 고른 항목을 채웁니다.
+// 지출명을 바꾸면, 항목이 비어 있을 때 비슷한 가게나 이름으로 마지막에 고른 항목을 채웁니다.
 window.expNameChanged=async()=>{
   const sel=$('#expCat');if(!sel||sel.value)return;
   const c=(await loadSuggester())({name:$('#expN')?.value,merchant:merchantOf($('#expNote')?.value)}).category;if(c&&!sel.value)sel.value=c;
 };
 window.saveExpense=async(id)=>{
-  if(!validate([{id:'expN',label:'지출 이름',type:'required'},{id:'expA',label:'금액',type:'number',min:0},{id:'expD',label:'날짜',type:'date'}]))return;
+  if(!validate([{id:'expN',label:'지출명',type:'required'},{id:'expA',label:'금액',type:'number',min:0},{id:'expD',label:'날짜',type:'date'}]))return;
   const r=await api.saveExpense({id,name:$('#expN').value,category:$('#expCat')?.value||'',amount:$('#expA').value,date:$('#expD').value,note:$('#expNote').value,receiptPath:$('#expReceiptPath').value||'',
-    gstRate:0,pstRate:0,hstRate:$('#expHST').value,hst:$('#expHSTAmt').value,items:_expItems,version:id?($('#editVer')?.value||null):null});
+    gstRate:0,pstRate:0,hstRate:$('#expHST').value,hst:$('#expHSTAmt').value,refund:!!$('#expBack').value,items:_expItems,version:id?($('#editVer')?.value||null):null});
   if(!r.ok){showInlineErr(esc(r.error||'저장하지 못했습니다'));return;}
-  closeM();refreshExp(1);
+  closeM();if(_curPage==='expense')refreshExp(id?_expPg:1);else refreshPage();
 };
 
-window.delExpense=async(id)=>{if(!confirm('이 지출 기록을 지울까요?\n붙어 있던 영수증 사진은 30일 동안 보관한 뒤 자동으로 정리됩니다.\n(지운 뒤에도 백업 · 연결 → 변경 기록에서 되돌릴 수 있습니다)'))return;await apiRun("DELETE FROM expenses WHERE id=?",[id]);refreshExp(1);};
+window.delExpense=async(id)=>{if(!confirm('이 지출 내역을 삭제하시겠습니까?\n연결된 영수증 사진은 30일간 보관한 뒤 자동으로 삭제됩니다.\n(삭제 후에도 백업 · 연결의 변경 기록에서 복원할 수 있습니다)'))return;await apiRun("DELETE FROM expenses WHERE id=?",[id]);refreshExp(1);};
 
 // ============================================================
-// 거래처 리포트: 거래처별 매출과 제일 많이 시킨 음식
+// 거래처 분석: 거래처별 매출과 최다 주문 품목
 // ============================================================
-async function loadCustReport(){destroyCharts();$('#hd').innerText='거래처 리포트';$('#hdAct').innerHTML='';
+async function loadCustReport(){destroyCharts();$('#hd').innerText='거래처 분석';$('#hdAct').innerHTML='';
   const cs=(await apiQuery("SELECT id,name FROM customers ORDER BY name")).data;
   $('#ct').innerHTML=`<div class="filter-bar">
     <div class="fg" style="flex:1"><label>거래처</label><select id="crC" onchange="refreshCR()"><option value="">전체 거래처</option>${cs.map(c=>`<option value="${c.id}" ${_f.cr.cid==c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
@@ -1487,33 +1633,35 @@ async function loadCustReport(){destroyCharts();$('#hd').innerText='거래처 �
   </div><div id="crBody"><div class="loading">불러오는 중...</div></div>`;refreshCR();}
 window.openCustReport=id=>{_f.cr.cid=id;nav('custReport');};
 
-window.refreshCR=async()=>{if(!$('#crBody'))return;destroyCharts();
+let _crPg=1;
+window.crPage=pg=>refreshCR(pg);
+window.refreshCR=async(pg)=>{if(!$('#crBody'))return;destroyCharts();_crPg=pg||1;
   _f.cr.cid=$('#crC').value;_f.cr.from=$('#crF').value;_f.cr.to=$('#crT').value;
   const {cid,from,to}=_f.cr;
   let df=ACT_PO_A,p=[];
   if(cid){df+=' AND po.customer_id=?';p.push(cid);}
   if(from){df+=' AND po.order_date>=?';p.push(from);}
   if(to){df+=' AND po.order_date<=?';p.push(to);}
-  const sum=(await apiQuery(`SELECT COALESCE(SUM(po.total-po.tax_hst),0) as r,COALESCE(SUM(po.tax_hst),0) as h,COALESCE(SUM(po.total-po.paid_amount),0) as due,COUNT(*) as c,MAX(po.order_date) as last FROM purchase_orders po WHERE ${df}`,p)).data[0];
+  const sum=(await apiQuery(`SELECT COALESCE(SUM(po.total-po.tax_hst),0) as r,COALESCE(SUM(po.tax_hst),0) as h,COALESCE(SUM(CASE WHEN po.total>po.paid_amount THEN po.total-po.paid_amount ELSE 0 END),0) as due,COALESCE(SUM(CASE WHEN po.kind='refund' THEN 0 ELSE 1 END),0) as c,MAX(CASE WHEN po.kind='refund' THEN NULL ELSE po.order_date END) as last FROM purchase_orders po WHERE ${df}`,p)).data[0];
   const mo=(await apiQuery(`SELECT SUBSTR(po.order_date,1,7) as m,SUM(po.total-po.tax_hst) as s FROM purchase_orders po WHERE ${df} GROUP BY SUBSTR(po.order_date,1,7) ORDER BY m DESC LIMIT 12`,p)).data.reverse();
   // 거래처별 음식 (많이 시킨 순서)
-  const foods=(await apiQuery(`SELECT po.customer_id as cid,pi.product_name as name,SUM(pi.qty) as q,SUM(pi.total) as a,COUNT(DISTINCT po.id) as n FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE ${df} GROUP BY po.customer_id,pi.product_name ORDER BY q DESC,a DESC`,p)).data;
+  const foods=(await apiQuery(`SELECT po.customer_id as cid,pi.product_name as name,SUM(pi.qty) as q,SUM(CASE WHEN po.subtotal<>0 THEN pi.total*1.0*(po.total-po.tax_hst)/po.subtotal ELSE pi.total END) as a,COUNT(DISTINCT CASE WHEN po.kind='refund' THEN NULL ELSE po.id END) as n FROM purchase_orders po JOIN po_items pi ON pi.po_id=po.id WHERE ${df} AND pi.product_name<>'금액 환불' GROUP BY po.customer_id,pi.product_name ORDER BY q DESC,a DESC`,p)).data;
   const kpi=(l,v,s,c)=>`<div class="kpi"><span class="kl">${l}</span><span class="kv ${c||''}">${v}</span><span class="ks">${s}</span></div>`;
   let body='';
   if(cid){
     const c=(await apiQuery("SELECT * FROM customers WHERE id=?",[cid])).data[0]||{};
-    const top=foods[0];const max=Math.max(1,...foods.map(f=>f.q));
-    body=`<div class="kpis">${kpi('제일 많이 시킨 음식',top?esc(top.name):'-',top?`${esc(fQ(top.q))}, 주문 ${fN(top.n)}번`:'주문이 없습니다','accent sm')}${kpi('매출 (HST 제외)',fC(sum.r),'받은 HST '+fC(sum.h))}${kpi('주문',fN(sum.c)+'번',sum.last?'마지막 주문 '+esc(sum.last):'')}${kpi('받을 돈',fC(sum.due>0?sum.due:0),'이 기간 주문에서',sum.due>0.004?'owed':'')}</div>
-      <section class="panel" style="margin-bottom:16px"><h3>${esc(c.name||'')}</h3><div>${esc(c.phone||'전화 없음')} · ${esc(c.address||'주소 없음')}</div>${c.note?`<div class="note-box" style="margin-top:10px"><b>노트</b> ${esc(c.note)}</div>`:''}</section>
-      <div class="g11"><section class="panel"><h3>시킨 음식</h3>${foods.length?`<table class="plain"><tr><th>음식</th><th class="r">수량</th><th class="r">주문 횟수</th><th class="r">매출</th></tr>${foods.map(f=>`<tr><td class="text-bold">${esc(f.name)}<div class="mini-bar"><i style="width:${Math.round(f.q/max*100)}%"></i></div></td><td class="r">${esc(fQ(f.q))}</td><td class="r">${fN(f.n)}</td><td class="r">${fC(f.a)}</td></tr>`).join('')}</table>`:'<p class="empty">주문이 없습니다.</p>'}</section>
+    const P=pageOf(foods,_crPg);const top=foods[0];const max=Math.max(1,...foods.map(f=>f.q));
+    body=`<div class="kpis">${kpi('최다 주문 품목',top?esc(top.name):'-',top?`${esc(fQ(top.q))}, 주문 ${fN(top.n)}번`:'주문이 없습니다','accent sm')}${kpi('매출 (HST 제외)',fC(sum.r),'매출 HST '+fC(sum.h))}${kpi('주문',fN(sum.c)+'번',sum.last?'마지막 주문 '+esc(sum.last):'')}${kpi('미수금',fC(sum.due>0?sum.due:0),'해당 기간 기준',sum.due>0.004?'owed':'')}</div>
+      <section class="panel" style="margin-bottom:16px"><h3>${esc(c.name||'')}</h3><div>${esc(c.phone||'전화 없음')} · ${esc(c.address||'주소 없음')}</div>${c.note?`<div class="note-box" style="margin-top:10px"><b>특이사항</b> ${esc(c.note)}</div>`:''}</section>
+      <div class="g11"><section class="panel"><h3>주문 품목</h3>${foods.length?`<table class="plain"><tr><th>품목</th><th class="r">수량</th><th class="r">주문 횟수</th><th class="r">매출</th></tr>${P.rows.map(f=>`<tr><td class="text-bold">${esc(f.name)}<div class="mini-bar"><i style="width:${Math.max(Math.round(f.q/max*100),0)}%"></i></div></td><td class="r">${esc(fQ(f.q))}</td><td class="r">${fN(f.n)}</td><td class="r">${fC(f.a)}</td></tr>`).join('')}</table>${foods.length>PG?renderPager(foods.length,P.cur,'crPage'):''}`:'<p class="empty">주문이 없습니다.</p>'}</section>
       <section class="panel"><h3>월별 매출</h3><div style="height:240px"><canvas id="chCL"></canvas></div></section></div>`;
   }else{
-    const rows=(await apiQuery(`SELECT c.id,c.name,SUM(po.total-po.tax_hst) as r,SUM(po.tax_hst) as h,SUM(po.total-po.paid_amount) as due,COUNT(po.id) as cnt FROM purchase_orders po JOIN customers c ON po.customer_id=c.id WHERE ${df} GROUP BY c.id,c.name ORDER BY r DESC`,p)).data;
-    const best={};for(const f of foods)if(!best[f.cid])best[f.cid]=f;
-    body=`<div class="kpis">${kpi('매출 (HST 제외)',fC(sum.r),'받은 HST '+fC(sum.h))}${kpi('거래처',fN(rows.length)+'곳','이 기간에 주문한 곳')}${kpi('주문',fN(sum.c)+'건','')}${kpi('받을 돈',fC(rows.reduce((t,x)=>t+Math.max(x.due,0),0)),'이 기간 주문에서')}</div>
+    const rows=(await apiQuery(`SELECT c.id,c.name,SUM(po.total-po.tax_hst) as r,SUM(po.tax_hst) as h,SUM(CASE WHEN po.total>po.paid_amount THEN po.total-po.paid_amount ELSE 0 END) as due,SUM(CASE WHEN po.kind='refund' THEN 0 ELSE 1 END) as cnt FROM purchase_orders po JOIN customers c ON po.customer_id=c.id WHERE ${df} GROUP BY c.id,c.name ORDER BY r DESC`,p)).data;
+    const P=pageOf(rows,_crPg);const best={};for(const f of foods)if(!best[f.cid])best[f.cid]=f;
+    body=`<div class="kpis">${kpi('매출 (HST 제외)',fC(sum.r),'매출 HST '+fC(sum.h))}${kpi('거래처',fN(rows.length)+'곳','해당 기간 주문 거래처')}${kpi('주문',fN(sum.c)+'건','')}${kpi('미수금',fC(rows.reduce((t,x)=>t+Math.max(x.due,0),0)),'해당 기간 기준')}</div>
       <section class="panel" style="margin-bottom:16px"><h3>월별 매출</h3><div style="height:200px"><canvas id="chCL"></canvas></div></section>
-      <table class="list"><tr><th>거래처</th><th>제일 많이 시킨 음식</th><th class="r">주문</th><th class="r">매출 (HST 제외)</th><th class="r">HST</th><th class="r">받을 돈</th></tr>
-      ${rows.length?rows.map(r=>`<tr onclick="openCustReport(${r.id})"><td class="text-bold">${esc(r.name)}</td><td>${best[r.id]?`${esc(best[r.id].name)} <span class="muted">${esc(fQ(best[r.id].q))}</span>`:'-'}</td><td class="r">${fN(r.cnt)}</td><td class="r text-bold">${fC(r.r)}</td><td class="r">${fC(r.h)}</td><td class="r">${r.due>0.004?`<b class="text-red">${fC(r.due)}</b>`:'-'}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">자료가 없습니다.</td></tr>'}</table>`;
+      <table class="list"><tr><th>거래처</th><th>최다 주문 품목</th><th class="r">주문</th><th class="r">매출 (HST 제외)</th><th class="r">HST</th><th class="r">미수금</th></tr>
+      ${rows.length?P.rows.map(r=>`<tr onclick="openCustReport(${r.id})"><td class="text-bold">${esc(r.name)}</td><td>${best[r.id]?`${esc(best[r.id].name)} <span class="muted">${esc(fQ(best[r.id].q))}</span>`:'-'}</td><td class="r">${fN(r.cnt)}</td><td class="r text-bold">${fC(r.r)}</td><td class="r">${fC(r.h)}</td><td class="r">${r.due>0.004?`<b class="text-red">${fC(r.due)}</b>`:'-'}</td></tr>`).join(''):'<tr><td colspan="6" class="empty">자료가 없습니다.</td></tr>'}</table>${renderPager(rows.length,P.cur,'crPage')}`;
   }
   if(!$('#crBody'))return;
   $('#crBody').innerHTML=body;
@@ -1521,13 +1669,13 @@ window.refreshCR=async()=>{if(!$('#crBody'))return;destroyCharts();
 };
 
 // ============================================================
-// 세금 자료: 매출, 지출, HST를 모으기만 합니다. 공제나 납부액 계산은 하지 않고 회계사에게 맡깁니다.
+// 세무 자료: 매출, 지출, HST를 모으기만 합니다. 공제나 납부액 계산은 하지 않고 회계사에게 맡깁니다.
 // ============================================================
-async function loadTaxReport(){destroyCharts();$('#hd').innerText='세금 자료';
-  $('#hdAct').innerHTML=`<button class="btn" onclick="exportTaxXlsx()">회계사용 엑셀 만들기</button>`;
+async function loadTaxReport(){destroyCharts();$('#hd').innerText='세무 자료';
+  $('#hdAct').innerHTML=`<button class="btn" onclick="exportTaxXlsx()">회계사 제출용 엑셀 내보내기</button>`;
   const yr=new Date().getFullYear();
   const years=[];for(let y=yr;y>=yr-3;y--)years.push(y);
-  $('#ct').innerHTML=`<div class="info-box">회계사에게 줄 자료입니다. 매출과 지출은 HST를 뺀 금액이고, HST는 따로 모았습니다. 공제와 납부액은 계산하지 않습니다.</div>
+  $('#ct').innerHTML=`<div class="info-box">회계사 제출용 자료입니다. 매출과 지출은 HST를 제외한 금액이며, HST는 별도로 집계합니다. 공제액과 납부액은 산정하지 않습니다.</div>
     <div class="filter-bar">
       <div class="fg"><label>연도</label><select id="taxYr" onchange="refreshTaxReport()">${years.map(y=>`<option value="${esc(y)}">${esc(y)}</option>`).join('')}</select></div>
     </div>
@@ -1539,9 +1687,10 @@ let _taxData=null;
 window.refreshTaxReport=async()=>{
   destroyCharts();showLoading('#taxBody');
   const yr=$('#taxYr').value,A=[yr+'-01-01',yr+'-12-31'];
-  const byM=(await apiQuery("SELECT COALESCE(payment_method,'') as k,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY COALESCE(payment_method,'')",A)).data;
+  // 받은 방법은 주문에 적은 '결제 방법'이 아니라 실제 입금 기록(현금, 이체, 체크 버튼)으로 셉니다.
+  const byM=(await apiQuery("SELECT CASE WHEN l.note LIKE '현금%' THEN 'CASH' WHEN l.note LIKE '이체%' THEN 'E-transfer' WHEN l.note LIKE '체크%' THEN 'Cheque' ELSE '' END as k,COALESCE(SUM(l.amount),0) as amt,COUNT(*) as cnt FROM payment_log l JOIN purchase_orders po ON po.id=l.po_id WHERE "+ACT_PO_A+" AND l.refund_id IS NULL AND l.date>=? AND l.date<=? GROUP BY 1 ORDER BY 2 DESC",A)).data;
   const cats=(await apiQuery("SELECT COALESCE(category,'') as cat,COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY COALESCE(category,'')",A)).data;
-  const moR=(await apiQuery("SELECT SUBSTR(order_date,6,2) as m,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,COUNT(*) as cnt FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY SUBSTR(order_date,6,2)",A)).data;
+  const moR=(await apiQuery("SELECT SUBSTR(order_date,6,2) as m,COALESCE(SUM(total-tax_hst),0) as sub,COALESCE(SUM(tax_hst),0) as hst,SUM(CASE WHEN kind='refund' THEN 0 ELSE 1 END) as cnt,SUM(CASE WHEN kind='refund' THEN total-tax_hst ELSE 0 END) as rf FROM purchase_orders WHERE "+ACT_PO+" AND order_date>=? AND order_date<=? GROUP BY SUBSTR(order_date,6,2)",A)).data;
   const moE=(await apiQuery("SELECT SUBSTR(date,6,2) as m,COALESCE(SUM(amount),0) as sub,COALESCE(SUM(COALESCE(tax_hst,0)),0) as hst,COUNT(*) as cnt FROM expenses WHERE date>=? AND date<=? GROUP BY SUBSTR(date,6,2)",A)).data;
   // 엑셀에 넣을 지출 목록 (회계사가 항목을 확인할 수 있도록)
   const expList=(await apiQuery("SELECT date,name,COALESCE(category,'') as cat,amount,COALESCE(tax_hst,0) as hst,note FROM expenses WHERE date>=? AND date<=? ORDER BY date,id",A)).data;
@@ -1549,32 +1698,32 @@ window.refreshTaxReport=async()=>{
   cats.sort((a,b)=>(a.cat?0:1)-(b.cat?0:1)||String(a.cat).localeCompare(String(b.cat)));
   const uncat=cats.find(c=>!c.cat);
   const add=l=>l.reduce((t,x)=>({sub:t.sub+x.sub,hst:t.hst+x.hst,cnt:t.cnt+x.cnt}),{sub:0,hst:0,cnt:0});
-  const rev=add(byM),exp=add(cats),net=rev.sub-exp.sub;
+  const refunded=moR.reduce((t,x)=>t+(x.rf||0),0);const rev=add(moR),exp=add(cats),net=rev.sub-exp.sub;
   const EN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const monthly=EN.map((month,i)=>{const k=String(i+1).padStart(2,'0'),z={sub:0,hst:0,cnt:0};const r=moR.find(x=>x.m===k)||z,e=moE.find(x=>x.m===k)||z;
     return {month,orders:r.cnt,rev:r.sub,revHST:r.hst,exp:e.sub,expHST:e.hst,expCnt:e.cnt,net:r.sub-e.sub};});
   _taxData={year:yr,rev,exp,net,
-    methods:byM.map(m=>({name:{CASH:'Cash','E-transfer':'E-transfer',Cheque:'Cheque'}[m.k]||m.k||'Other',sub:m.sub,hst:m.hst,cnt:m.cnt})),
+    methods:byM.map(m=>({name:{CASH:'Cash','E-transfer':'E-transfer',Cheque:'Cheque'}[m.k]||'Not specified',amt:m.amt,cnt:m.cnt})),
     monthly,expCats:cats.map(c=>({cat:catEn(c.cat),sub:c.sub,hst:c.hst,cnt:c.cnt})),
     expList:expList.map(e=>({date:e.date,name:e.name,cat:catEn(e.cat),sub:e.amount,hst:e.hst,total:e.amount+e.hst,note:e.note||''}))};
   const kpi=(l,v,s,c)=>`<div class="kpi"><span class="kl">${l}</span><span class="kv ${c||''}">${v}</span><span class="ks">${s}</span></div>`;
   const tr=(l,x)=>`<tr><td class="text-bold">${l}</td><td class="r">${fC(x.sub)}</td><td class="r">${fC(x.hst)}</td><td class="r">${fC(x.sub+x.hst)}</td><td class="r">${fN(x.cnt)}</td></tr>`;
   if(!$('#taxBody'))return;
   $('#taxBody').innerHTML=`
-    <div class="kpis">${kpi('매출 (HST 제외)',fC(rev.sub),`주문 ${fN(rev.cnt)}건`)}${kpi('지출 (HST 제외)',fC(exp.sub),`지출 ${fN(exp.cnt)}건`)}${kpi('남은 돈 (매출 − 지출)',fC(net),'HST를 넣지 않은 금액','accent')}</div>
-    <section class="panel" style="margin-bottom:16px"><h3>HST</h3><div class="kvrow"><span>손님에게 받은 HST</span><b>${fC(rev.hst)}</b></div><div class="kvrow"><span>물건 살 때 낸 HST</span><b>${fC(exp.hst)}</b></div><div class="hint">납부할 금액과 공제 계산은 회계사에게 맡기세요. 여기서는 기록한 금액만 모읍니다.</div></section>
-    <section class="panel" style="margin-bottom:16px"><h3>항목별 지출 (T2125)</h3>
-      ${uncat?`<div class="info-box warn">항목을 고르지 않은 지출이 ${fN(uncat.cnt)}건 (${fC(uncat.sub)}) 있습니다. 지출 화면에서 항목 필터를 '미분류만'으로 놓고 항목을 정해 주세요.</div>`:''}
-      <table class="plain"><tr><th>항목 (앞의 숫자는 양식의 줄 번호)</th><th class="r">금액</th><th class="r">HST</th><th class="r">합계</th><th class="r">건수</th></tr>
-      ${cats.map(c=>tr(c.cat?esc(catL(c.cat)):'<span class="badge badge-orange">미분류</span>',c)).join('')||'<tr><td colspan="5" class="empty">지출 기록이 없습니다.</td></tr>'}${cats.length?tr('합계',exp):''}</table></section>
-    <section class="panel" style="margin-bottom:16px"><h3>결제 방법별 매출 <small>주문에 적은 결제 방법 기준</small></h3>
-      <table class="plain"><tr><th>방법</th><th class="r">매출</th><th class="r">HST</th><th class="r">합계</th><th class="r">주문</th></tr>
-      ${byM.map(m=>tr(esc(methodL(m.k)||'기타'),m)).join('')||'<tr><td colspan="5" class="empty">주문이 없습니다.</td></tr>'}${byM.length?tr('합계',rev):''}</table></section>
+    <div class="kpis">${kpi('매출 (HST 제외)',fC(rev.sub),`주문 ${fN(rev.cnt)}건${refunded?', 환불 '+fC(refunded):''}`)}${kpi('지출 (HST 제외)',fC(exp.sub),`지출 ${fN(exp.cnt)}건`)}${kpi('순이익 (매출 − 지출)',fC(net),'HST 제외 금액','accent')}</div>
+    <section class="panel" style="margin-bottom:16px"><h3>HST</h3><div class="kvrow"><span>매출 HST (징수액)</span><b>${fC(rev.hst)}</b></div><div class="kvrow"><span>매입 HST (지급액)</span><b>${fC(exp.hst)}</b></div><div class="hint">기록된 금액의 합계입니다. 납부액과 공제액은 회계사와 확인하세요.</div></section>
+    <section class="panel" style="margin-bottom:16px"><h3>비용 항목별 지출 (T2125)</h3>
+      ${uncat?`<div class="info-box warn">비용 항목이 지정되지 않은 지출이 ${fN(uncat.cnt)}건 (${fC(uncat.sub)}) 있습니다. 지출 화면의 항목 필터에서 '미분류만'을 선택하여 항목을 지정하세요.</div>`:''}
+      <table class="plain"><tr><th>비용 항목 (T2125 줄 번호)</th><th class="r">금액</th><th class="r">HST</th><th class="r">합계</th><th class="r">건수</th></tr>
+      ${cats.map(c=>tr(c.cat?esc(catL(c.cat)):'<span class="badge badge-orange">미분류</span>',c)).join('')||'<tr><td colspan="5" class="empty">지출 내역이 없습니다.</td></tr>'}${cats.length?tr('합계',exp):''}</table></section>
+    <section class="panel" style="margin-bottom:16px"><h3>결제 수단별 입금액 <small>입금일 기준, HST 포함, 환불액 차감</small></h3>
+      <table class="plain"><tr><th>방법</th><th class="r">입금액</th><th class="r">입금 횟수</th></tr>
+      ${byM.map(m=>`<tr><td class="text-bold">${esc(methodL(m.k)||'미지정')}</td><td class="r">${fC(m.amt)}</td><td class="r">${fN(m.cnt)}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">입금 기록이 없습니다.</td></tr>'}${byM.length?`<tr><td class="text-bold">합계</td><td class="r text-bold">${fC(byM.reduce((t,m)=>t+m.amt,0))}</td><td class="r">${fN(byM.reduce((t,m)=>t+m.cnt,0))}</td></tr>`:''}</table></section>
     <section class="panel"><h3>월별 (${esc(yr)}년)</h3><div style="overflow-x:auto"><table class="plain">
-      <tr><th>월</th><th class="r">주문</th><th class="r">매출</th><th class="r">받은 HST</th><th class="r">지출</th><th class="r">낸 HST</th><th class="r">남은 돈</th></tr>
+      <tr><th>월</th><th class="r">주문</th><th class="r">매출</th><th class="r">매출 HST</th><th class="r">지출</th><th class="r">매입 HST</th><th class="r">잔액</th></tr>
       ${monthly.map((m,i)=>`<tr><td class="text-bold">${i+1}월</td><td class="r">${fN(m.orders)}</td><td class="r">${fC(m.rev)}</td><td class="r">${fC(m.revHST)}</td><td class="r">${fC(m.exp)}</td><td class="r">${fC(m.expHST)}</td><td class="r text-bold ${m.net<0?'text-red':''}">${fC(m.net)}</td></tr>`).join('')}
       <tr><td class="text-bold">합계</td><td class="r">${fN(rev.cnt)}</td><td class="r text-bold">${fC(rev.sub)}</td><td class="r text-bold">${fC(rev.hst)}</td><td class="r text-bold">${fC(exp.sub)}</td><td class="r text-bold">${fC(exp.hst)}</td><td class="r text-bold">${fC(net)}</td></tr></table></div></section>
-    <div id="taxExportMsg" class="hint" style="margin-top:12px">엑셀 파일은 회계사가 읽기 쉽도록 영어로 만들어집니다. 지출 목록도 함께 들어갑니다.</div>`;
+    <div id="taxExportMsg" class="hint" style="margin-top:12px">엑셀 파일은 회계사 제출을 위해 영문으로 작성되며, 지출 내역이 포함됩니다.</div>`;
 };
 
 window.exportTaxXlsx=async()=>{
@@ -1619,7 +1768,7 @@ window.openDeliveryOptimizer=async()=>{
         <div class="fg"><label>배달원 수</label><input type="number" id="delDrivers" value="1" min="1" max="10" style="width:80px"></div>
         <div class="fg" style="align-self:flex-end"><button class="btn" onclick="filterDeliveryOrders()">조회</button></div>
       </div>
-      <div style="margin-top:8px;font-size:.85em;color:var(--text-muted)">배달을 마친 주문은 자동으로 빠집니다. 배달할 주문만 체크하세요.</div>
+      <div style="margin-top:8px;font-size:.85em;color:var(--text-muted)">배달 완료된 주문은 자동으로 제외됩니다. 배달할 주문을 선택하세요.</div>
     </div>
     <div id="delOrderList"></div>
     <div id="delResult"></div>
@@ -1927,9 +2076,9 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
       </div><div id="connMsg"></div>
     </div>
     <div class="card" style="max-width:700px;margin-bottom:20px"><h3>DB 서버 인증서 확인</h3>
-      ${st.tls&&st.tls.verified?`<div class="info-box success" style="font-size:.85em">켜짐: DB에 접속할 때마다 서버가 진짜 Supabase인지 인증서로 확인합니다.${st.tls.validTo?`<br>인증서: ${esc(st.tls.subject||'')} · 유효 기간 ${esc(String(st.tls.validTo).slice(0,10))}까지`:''}${st.tls.error?`<br>${esc(st.tls.error)}`:''}</div>`
-        :`<div class="info-box warn" style="font-size:.85em">꺼짐: 접속은 암호화되지만, 서버가 진짜 Supabase인지는 확인하지 않습니다. 공용 Wi-Fi 등에서 중간 가로채기를 막으려면 인증서를 등록하세요.<br>
-          Supabase 대시보드 → <strong>Project Settings → Database → SSL Configuration → Download certificate</strong>로 받은 파일(<code>prod-ca-....crt</code>)을 고르면 됩니다.</div>`}
+      ${st.tls&&st.tls.verified?`<div class="info-box success" style="font-size:.85em">켜짐: DB에 접속할 때마다 인증서로 서버의 신원을 확인합니다.${st.tls.validTo?`<br>인증서: ${esc(st.tls.subject||'')} · 유효 기간 ${esc(String(st.tls.validTo).slice(0,10))}까지`:''}${st.tls.error?`<br>${esc(st.tls.error)}`:''}</div>`
+        :`<div class="info-box warn" style="font-size:.85em">꺼짐: 접속은 암호화되지만, 서버의 신원은 확인하지 않습니다. 공용 Wi-Fi 등에서 통신 가로채기를 방지하려면 인증서를 등록하세요.<br>
+          Supabase 대시보드 → <strong>Project Settings → Database → SSL Configuration → Download certificate</strong>로 받은 파일(<code>prod-ca-....crt</code>)을 선택하면 됩니다.</div>`}
       <div class="btn-group" style="gap:10px;margin-top:8px">
         <button class="btn" onclick="chooseCaCert()" ${online?'':'disabled'}>${st.tls&&st.tls.verified?'인증서 바꾸기':'인증서 파일 등록'}</button>
         ${st.tls&&st.tls.verified?'<button class="btn gray" onclick="clearCaCert()">인증서 확인 끄기</button>':''}
@@ -1938,13 +2087,13 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
     <div class="card" style="max-width:700px;margin-bottom:20px"><h3>Supabase 사용량 <span style="font-weight:normal;font-size:.75em;color:var(--text-muted)">(무료 플랜 한도 기준)</span></h3>
       <div id="usageBox">${online?'<div style="color:var(--text-muted)">불러오는 중...</div>':'<div style="color:var(--text-muted)">온라인일 때 확인할 수 있습니다.</div>'}</div>
       ${online?'<div style="text-align:right;margin-top:8px"><button class="btn gray" onclick="loadUsage()">새로 고침</button></div>':''}
-      ${online?`<h4 style="margin:16px 0 6px">쓰지 않는 영수증 사진 정리</h4>
-      <div class="info-box" style="font-size:.85em">지운 지출에 붙어 있던 사진처럼, 어디에도 연결되지 않은 사진을 Supabase에서 지웁니다. 로그인할 때 하루에 한 번 자동으로 정리합니다.<br>
-        실수로 지운 것을 되살릴 수 있도록 <strong>최근 30일 안에 올렸거나 지운 사진은 남겨 둡니다.</strong> 컴퓨터의 백업 폴더에 받아 둔 사진은 지우지 않습니다.</div>
+      ${online?`<h4 style="margin:16px 0 6px">미사용 영수증 사진 정리</h4>
+      <div class="info-box" style="font-size:.85em">삭제된 지출의 사진 등 연결되지 않은 사진을 Supabase에서 삭제합니다. 로그인할 때 하루에 한 번 자동으로 정리합니다.<br>
+        삭제한 항목을 복원할 수 있도록 <strong>최근 30일 이내에 등록하거나 삭제한 사진은 보관합니다.</strong> 컴퓨터의 백업 폴더에 저장된 사진은 삭제하지 않습니다.</div>
       <div id="orphanBox" style="font-size:.9em;color:var(--text-muted)">확인하는 중...</div>`:''}
     </div>
     <div class="card" style="max-width:700px;margin-bottom:20px"><h3>로컬 자동 백업</h3>
-      <div class="info-box" style="font-size:.85em">데이터는 Supabase에 저장되고, 만약을 대비해 아래 폴더에도 자동으로 사본을 저장합니다. (로그인할 때, 30분마다, 앱을 닫을 때)<br>
+      <div class="info-box" style="font-size:.85em">데이터는 Supabase에 저장되고, 아래 폴더에도 사본을 자동으로 저장합니다. (로그인할 때, 30분마다, 앱을 닫을 때)<br>
         인터넷이 끊기면 이 사본을 <strong>보기 전용</strong>으로 열 수 있습니다. 날짜별 사본은 14일치를 보관하고, 영수증 사진도 함께 저장합니다.</div>
       <div class="db-info-grid">
         <div class="db-info-item" style="grid-column:1/-1"><div class="label">백업 폴더</div><div class="value" style="font-size:.85em;word-break:break-all">${esc(st.backupDir||'')}</div></div>
@@ -1962,12 +2111,12 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
       <button class="btn" onclick="doImportOld()" ${online&&c&&!(c.catalog||c.customers||c.orders||c.expenses)?'':'disabled'}>파일 선택해서 가져오기</button>
       <div id="impMsg"></div>
     </div>
-    <div class="card" style="max-width:900px;margin-top:20px"><h3>변경 기록 <span style="font-weight:normal;font-size:.75em;color:var(--text-muted)">(누가, 언제, 무엇을 바꿨는지)</span></h3>
-      <div class="info-box" style="font-size:.85em">실수로 지운 거래처, 제품, 주문, 입금, 지출은 '삭제' 줄의 <strong>[되돌리기]</strong>로 다시 살릴 수 있습니다. 주문은 품목과 입금 기록, 지출은 품목과 영수증 사진, 제품은 재고 기록까지 함께 돌아옵니다.<br>
-        다시는 남기고 싶지 않은 항목은 <strong>[완전 삭제]</strong>를 누르세요. 기록에 남은 내용과 영수증 사진까지 지워져서 더는 되돌릴 수 없습니다. (누가 언제 완전 삭제했는지만 남습니다)</div>
+    <div class="card" style="max-width:900px;margin-top:20px"><h3>변경 기록 <span style="font-weight:normal;font-size:.75em;color:var(--text-muted)">(작업자, 일시, 변경 내용)</span></h3>
+      <div class="info-box" style="font-size:.85em">삭제한 거래처, 제품, 주문, 입금, 지출은 '삭제' 줄의 <strong>[복원]</strong>로 복원할 수 있습니다. 주문은 품목과 입금 기록, 지출은 품목과 영수증 사진, 제품은 재고 기록까지 함께 복원됩니다.<br>
+        기록을 영구히 제거하려면 <strong>[완전 삭제]</strong>를 누르세요. 변경 기록의 내용과 영수증 사진까지 삭제되어 복원할 수 없습니다. (완전 삭제한 작업자와 일시만 남습니다)</div>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
         <select id="auT" onchange="loadAudit()"><option value="">전체</option>${Object.entries(AUDIT_TABLES).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
-        <select id="auA" onchange="loadAudit()"><option value="">모든 작업</option><option value="INSERT">추가</option><option value="UPDATE">수정</option><option value="DELETE">삭제 (되돌리기)</option><option value="PURGE">완전 삭제</option></select>
+        <select id="auA" onchange="loadAudit()"><option value="">모든 작업</option><option value="INSERT">추가</option><option value="UPDATE">수정</option><option value="DELETE">삭제 (복원 가능)</option><option value="PURGE">완전 삭제</option></select>
         <input id="auQ" placeholder="사용자 이메일" style="max-width:220px" onkeydown="if(event.key==='Enter')loadAudit()">
         <button class="btn gray" onclick="loadAudit()">보기</button>
       </div>
@@ -1978,7 +2127,7 @@ async function loadBackup(){destroyCharts();$('#hd').innerText='백업 · 연결
 }
 const AUDIT_TABLES={expenses:'지출',expense_items:'지출 품목',purchase_orders:'주문',po_items:'주문 품목',payment_log:'입금',customers:'거래처',catalog:'제품',stock_moves:'재고',company_info:'회사 정보'};
 const AUDIT_ACT={INSERT:['추가','badge-green'],UPDATE:['수정','badge-orange'],DELETE:['삭제','badge-red'],PURGE:['완전 삭제','badge-dark']};
-// 되돌리기 버튼을 보여 줄 항목 (품목 줄은 주문이나 지출을 되돌릴 때 함께 돌아옵니다)
+// 되돌리기 버튼을 보여 줄 항목 (품목 줄은 주문이나 지출을 되돌릴 때 함께 복원됩니다)
 const AUDIT_RESTORABLE=new Set(['customers','catalog','purchase_orders','expenses','payment_log','stock_moves']);
 // 기록 한 줄의 요약: 어떤 항목인지 + 수정이면 바뀐 칸
 // (글자만 돌려주고, 화면에 넣을 때 esc()로 감쌉니다)
@@ -1986,7 +2135,7 @@ function auditLabel(t,d){
   if(!d)return '';
   const j=(...a)=>a.filter(x=>x!==''&&x!=null).join(' · ');
   if(t==='expenses')return j(d.name,fC(d.amount||0),d.date);
-  if(t==='purchase_orders')return j('주문 #'+d.id,d.order_date,fC(d.total||0));
+  if(t==='purchase_orders')return j((d.kind==='refund'?'환불 #':'주문 #')+d.id,d.order_date,fC(d.total||0));
   if(t==='po_items')return j('주문 #'+d.po_id,d.product_name,'×'+d.qty);
   if(t==='expense_items')return j('지출 #'+d.expense_id,d.description,fC(d.amount||0));
   if(t==='payment_log')return j('주문 #'+d.po_id+' 입금 '+fC(d.amount||0),d.date);
@@ -2003,40 +2152,43 @@ function auditDiff(o,n){
   const sec=Object.keys(n).filter(k=>k==='gmap_api_key'&&o[k]!==n[k]).length?' · Google Maps 키 변경':'';
   return keys.slice(0,6).map(k=>`${esc(k)}: ${esc(String(o[k]??''))} → ${esc(String(n[k]??''))}`).join('<br>')+(keys.length>6?`<br>외 ${keys.length-6}칸`:'')+sec;
 }
-window.loadAudit=async()=>{
-  const box=$('#auditBox');if(!box)return;
+let _auPg=1;
+window.loadAudit=async(pg)=>{
+  const box=$('#auditBox');if(!box)return;_auPg=pg||1;
   const w=[],p=[];
   const t=$('#auT')?.value,a=$('#auA')?.value,q=$('#auQ')?.value.trim();
   if(t){w.push('table_name=?');p.push(t);}if(a){w.push('action=?');p.push(a);}if(q){w.push('LOWER(actor) LIKE LOWER(?)');p.push(`%${q}%`);}
-  const r=await apiQuery(`SELECT id,at,actor,action,table_name,row_id,old_data,new_data FROM audit_log ${w.length?'WHERE '+w.join(' AND '):''} ORDER BY id DESC LIMIT 100`,p);
+  const off=(_auPg-1)*PG;
+  const r=await apiQuery(`SELECT id,at,actor,action,table_name,row_id,old_data,new_data FROM audit_log ${w.length?'WHERE '+w.join(' AND '):''} ORDER BY id DESC LIMIT ${PG} OFFSET ${off}`,p);
   if(!r.ok){box.innerHTML=`<div class="info-box warn" style="font-size:.85em">${/audit_log/.test(r.error||'')?'변경 기록 테이블이 없습니다. Supabase SQL Editor에서 최신 setup.sql을 한 번 더 실행하세요.':esc(r.error)}</div>`;return;}
   if(!r.data.length){box.innerHTML='<div style="color:var(--text-muted)">기록이 없습니다.</div>';return;}
+  const atot=(await apiQuery(`SELECT COUNT(*) as c FROM audit_log ${w.length?'WHERE '+w.join(' AND '):''}`,p)).data?.[0]?.c||0;
   const js=v=>{if(!v)return null;if(typeof v==='string'){try{return JSON.parse(v);}catch(_){return null;}}return v;};
   const online=window._appMode==='online';
   box.innerHTML=`<div style="overflow-x:auto"><table style="font-size:.85em"><tr><th style="width:130px">시각</th><th>사용자</th><th>작업</th><th>항목</th><th>내용</th><th></th></tr>
     ${r.data.map(x=>{const o=js(x.old_data),n=js(x.new_data),[an,ac]=AUDIT_ACT[x.action]||[x.action,''];
       const gone=!o&&!n;
-      const btns=online&&x.action==='DELETE'&&o&&AUDIT_RESTORABLE.has(x.table_name)
-        ?`<button class="act-btn" onclick="auditRestore(${x.id})">되돌리기</button><button class="act-btn del" onclick="auditPurge(${x.id})">완전 삭제</button>`:'';
+      const btns=online&&x.action==='DELETE'&&o&&AUDIT_RESTORABLE.has(x.table_name)&&o.kind!=='refund'&&!o.refund_id
+        ?`<button class="act-btn" onclick="auditRestore(${x.id})">복원</button><button class="act-btn del" onclick="auditPurge(${x.id})">완전 삭제</button>`:'';
       return `<tr><td>${esc(fTime(x.at))}</td><td>${esc(x.actor)}</td><td><span class="badge ${ac}">${esc(an)}</span></td><td>${esc(AUDIT_TABLES[x.table_name]||x.table_name)}</td>
-        <td>${gone?`<span style="color:var(--text-muted)">#${esc(x.row_id)} (내용을 완전히 지웠습니다)</span>`:esc(auditLabel(x.table_name,n||o))}${x.action==='UPDATE'?`<div style="color:var(--text-muted);font-size:.9em;margin-top:2px">${auditDiff(o,n)}</div>`:''}</td>
+        <td>${gone?`<span style="color:var(--text-muted)">#${esc(x.row_id)} (내용을 완전히 삭제했습니다)</span>`:esc(auditLabel(x.table_name,n||o))}${x.action==='UPDATE'?`<div style="color:var(--text-muted);font-size:.9em;margin-top:2px">${auditDiff(o,n)}</div>`:''}</td>
         <td style="white-space:nowrap">${btns}</td></tr>`;}).join('')}
-  </table></div><div style="font-size:.78em;color:var(--text-muted);margin-top:4px">최근 100건까지 보여 줍니다.</div>`;
+  </table></div>${renderPager(atot,_auPg,'loadAudit')}`;
 };
 window.auditRestore=async(id)=>{
-  if(!confirm('지운 항목을 되돌릴까요?\n주문은 품목과 입금 기록, 지출은 품목까지 함께 돌아옵니다.\n(지운 지 30일이 지난 지출은 영수증 사진이 이미 정리되었을 수 있습니다. 그때는 백업 폴더의 사진을 다시 올려 주세요)'))return;
+  if(!confirm('삭제한 항목을 복원하시겠습니까?\n주문은 품목과 입금 기록, 지출은 품목까지 함께 복원됩니다.\n(삭제한 지 30일이 기존 지출은 영수증 사진이 이미 삭제되었을 수 있습니다. 이 경우 백업 폴더의 사진을 다시 등록하세요)'))return;
   const r=await api.auditRestore(id);
-  if(!r.ok){alert('되돌리지 못했습니다.\n'+(r.error||''));return;}
+  if(!r.ok){alert('복원하지 못했습니다.\n'+(r.error||''));return;}
   const what=AUDIT_TABLES[r.table]||r.table;
-  alert(`${what} #${r.id}을(를) 되돌렸습니다.${r.children?` (함께 돌아온 줄 ${r.children}개)`:''}`);
+  alert(`${what} #${r.id}을(를) 복원했습니다.${r.children?` (함께 복원된 항목 ${r.children}개)`:''}`);
   loadAudit();
 };
 window.auditPurge=async(id)=>{
-  if(!confirm('이 항목을 완전히 지울까요?\n변경 기록에 남은 내용과 영수증 사진까지 지워져서 다시는 되돌릴 수 없습니다.'))return;
-  if(!confirm('정말 완전히 지울까요? 이 작업은 취소할 수 없습니다.\n(이미 만들어 둔 로컬 백업 파일에는 최대 14일 동안 남아 있습니다)'))return;
+  if(!confirm('이 항목을 완전히 삭제하시겠습니까?\n변경 변경 기록의 내용과 영수증 사진까지 삭제되어 복원할 수 없습니다.'))return;
+  if(!confirm('최종 확인: 완전히 삭제하시겠습니까? 이 작업은 취소할 수 없습니다.\n(기존 로컬 백업 파일에는 최대 14일간 남아 있습니다)'))return;
   const r=await api.auditPurge(id);
   if(!r.ok){alert('완전 삭제하지 못했습니다.\n'+(r.error||''));return;}
-  alert('완전히 지웠습니다.'+(r.photos?` 영수증 사진 ${r.photos}장도 지웠습니다.`:'')+(r.photoError?`\n(사진 삭제 중 문제: ${r.photoError})`:''));
+  alert('완전히 삭제했습니다.'+(r.photos?` 영수증 사진 ${r.photos}장도 삭제했습니다.`:'')+(r.photoError?`\n(사진 삭제 중 문제: ${r.photoError})`:''));
   loadAudit();
 };
 const fBytes=b=>b>=1024*1024*1024?(b/1024/1024/1024).toFixed(2)+' GB':b>=1024*1024?(b/1024/1024).toFixed(1)+' MB':Math.round(b/1024)+' KB';
@@ -2053,7 +2205,7 @@ window.loadOrphans=async()=>{
   b.innerHTML=r.count?`정리할 수 있는 사진: <strong>${fN(r.count)}장</strong> (${fBytes(r.bytes)}) <button class="btn gray" style="margin-left:8px" onclick="cleanupOrphans()">지금 정리하기</button>`:'정리할 사진이 없습니다.';
 };
 window.cleanupOrphans=async()=>{
-  if(!confirm('연결되지 않은 영수증 사진을 Supabase에서 지울까요?\n(지운 지 30일이 지난 것만 지우며, 백업 폴더의 사본은 남습니다)'))return;
+  if(!confirm('연결되지 않은 영수증 사진을 Supabase에서 삭제하시겠습니까?\n(삭제한 지 30일이 지난 사진만 삭제하며, 백업 폴더의 사본은 유지됩니다)'))return;
   const b=$('#orphanBox');if(b)b.innerHTML='정리하는 중...';
   const r=await api.receiptCleanup();
   if(!r.ok){if(b)b.innerHTML=`<div class="info-box err" style="font-size:.85em">${esc(r.error)}</div>`;return;}
@@ -2074,11 +2226,11 @@ window.loadUsage=async()=>{
 window.chooseCaCert=async()=>{
   const m=$('#caMsg');if(m)m.innerHTML='<div class="info-box" style="margin-top:8px">인증서로 접속을 확인하는 중...</div>';
   const r=await api.cloudCaChoose();
-  if(r.ok){alert('인증서를 등록했습니다. 이제 DB에 접속할 때마다 서버 인증서를 확인합니다.\n직원 컴퓨터는 연결 파일을 다시 만들어 불러오거나, 같은 인증서 파일을 등록하세요.');loadBackup();}
+  if(r.ok){alert('인증서를 등록했습니다. 이제부터 DB에 접속할 때마다 서버 인증서를 확인합니다.\n직원 컴퓨터는 연결 파일을 다시 만들어 불러오거나, 같은 인증서 파일을 등록하세요.');loadBackup();}
   else if(m)m.innerHTML=r.error?`<div class="info-box err" style="margin-top:8px">${esc(r.error)}</div>`:'';
 };
 window.clearCaCert=async()=>{
-  if(!confirm('인증서 확인을 끌까요? 접속은 계속 암호화되지만 서버가 진짜인지는 확인하지 않습니다.'))return;
+  if(!confirm('인증서 확인을 해제하시겠습니까? 접속은 계속 암호화되지만 서버의 신원은 확인하지 않습니다.'))return;
   const r=await api.cloudCaClear();if(r.ok)loadBackup();else alert(r.error);
 };
 window.doBackup=async()=>{
@@ -2090,13 +2242,13 @@ window.doBackup=async()=>{
 };
 window.chooseBackupDir=async()=>{const r=await api.backupChooseDir();if(r.ok)loadBackup();else if(r.error)alert(r.error);};
 window.exportConn=async()=>{
-  if(!confirm('연결 파일에는 앱 DB 비밀번호가 들어 있습니다.\n직원 컴퓨터에서 불러온 뒤에는 파일을 지워 주세요. 계속할까요?'))return;
+  if(!confirm('연결 파일에는 앱 DB 비밀번호가 들어 있습니다.\n직원 컴퓨터에서 불러온 뒤에는 파일을 삭제해 주세요. 계속하시겠습니까?'))return;
   const r=await api.cloudExportConfig();
   if(r.ok)$('#connMsg').innerHTML=`<div class="info-box success" style="margin-top:8px">저장했습니다: ${esc(r.path)}<br>직원 컴퓨터의 첫 화면에서 [연결 파일 불러오기]로 선택하세요. 직원은 자기 이메일과 비밀번호로 로그인합니다.</div>`;
   else if(r.error)$('#connMsg').innerHTML=`<div class="info-box err" style="margin-top:8px">${esc(r.error)}</div>`;
 };
 window.doImportOld=async()=>{
-  if(!confirm('선택한 파일의 데이터를 Supabase로 올립니다. 계속할까요?'))return;
+  if(!confirm('선택한 파일의 데이터를 Supabase로 올립니다. 계속하시겠습니까?'))return;
   const m=$('#impMsg');m.innerHTML='<div class="info-box" style="margin-top:8px">가져오는 중... 영수증 사진이 많으면 몇 분 걸릴 수 있습니다.</div>';
   const r=await api.importOldDb();
   if(r.ok){
@@ -2106,7 +2258,7 @@ window.doImportOld=async()=>{
   }else m.innerHTML=r.error?`<div class="info-box err" style="margin-top:8px">${esc(r.error)}</div>`:'';
 };
 window.doLogout=async()=>{
-  if(!confirm('로그아웃할까요? (로그아웃 전에 로컬 백업을 한 번 합니다)'))return;
+  if(!confirm('로그아웃하시겠습니까? (로그아웃 전에 로컬 백업을 한 번 합니다)'))return;
   await api.logout();location.reload();
 };
 window.doReconnect=async()=>{
@@ -2138,7 +2290,7 @@ const gateMsg=(html)=>{const m=$('#gateMsg');if(m)m.innerHTML=html;};
 
 window.showSetup=(fromSettings)=>{
   gate(`<h3>Supabase 연결 설정</h3>
-    <div class="info-box" style="font-size:.85em">사장님이 처음 한 번 입력합니다. 직원 컴퓨터는 [연결 파일 불러오기]를 쓰면 편합니다. 자세한 방법은 설치 가이드를 참고하세요.</div>
+    <div class="info-box" style="font-size:.85em">관리자가 최초 1회 입력합니다. 직원 컴퓨터에서는 [연결 파일 불러오기]를 이용하세요. 자세한 내용은 설치 가이드를 참고하세요.</div>
     <div class="fg"><label>Session pooler 주소 <span style="font-weight:normal;color:var(--text-muted)">(Connect → Session pooler)</span></label><input id="suUri" placeholder="postgresql://postgres.xxxx:[YOUR-PASSWORD]@aws-...pooler.supabase.com:5432/postgres"></div>
     <div class="fg"><label>앱 DB 비밀번호 <span style="font-weight:normal;color:var(--text-muted)">(setup.sql에서 정한 app_desktop 비밀번호)</span></label><input id="suPw" type="password" autocomplete="off"></div>
     <div class="fg"><label>Publishable key <span style="font-weight:normal;color:var(--text-muted)">(Project Settings → API Keys)</span></label><input id="suKey" placeholder="sb_publishable_..."></div>
@@ -2150,7 +2302,7 @@ window.showSetup=(fromSettings)=>{
 const suConf=()=>({poolerUri:$('#suUri').value.trim(),appPassword:$('#suPw').value,publishableKey:$('#suKey').value.trim()});
 window.setupTest=async()=>{gateMsg('<div class="info-box" style="margin-top:10px">확인하는 중...</div>');const r=await api.cloudTest(suConf());gateMsg(r.ok?'<div class="info-box success" style="margin-top:10px">연결되었습니다. 저장을 누르세요.</div>':`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
 window.setupSave=async()=>{gateMsg('<div class="info-box" style="margin-top:10px">확인하는 중...</div>');const r=await api.cloudSaveConfig(suConf());if(r.ok)showLogin();else gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
-window.importConn=async()=>{const r=await api.cloudImportConfig();if(r.ok){alert('연결 설정을 불러왔습니다.\n보안을 위해 연결 파일은 지워 주세요.');showLogin();}else if(r.error)gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
+window.importConn=async()=>{const r=await api.cloudImportConfig();if(r.ok){alert('연결 설정을 불러왔습니다.\n보안을 위해 연결 파일은 삭제해 주세요.');showLogin();}else if(r.error)gateMsg(`<div class="info-box err" style="margin-top:10px">${esc(r.error)}</div>`);};
 
 window.showLogin=(msg)=>{
   gate(`<h3>로그인</h3>
@@ -2193,8 +2345,8 @@ function enterApp(st){
 }
 // 앱만 새 버전으로 바꾸고 Supabase에서 setup.sql을 다시 실행하지 않았으면 알려 줍니다.
 async function checkDbVersion(){
-  const r=await window.api.query("SELECT m.id,c.note,c.base_name,p.delivered_at FROM stock_moves m LEFT JOIN customers c ON c.id=0 LEFT JOIN purchase_orders p ON p.id=0 LIMIT 1");
-  if(r.ok===false&&/stock_moves|note|base_name|delivered_at|does not exist/.test(r.error||''))updBar('이 버전을 쓰려면 Supabase의 SQL Editor에서 새 setup.sql을 한 번 실행해야 합니다. 그 전에는 재고, 거래처, 주문 화면이 제대로 동작하지 않습니다. '+updBtn('닫기','updClose()'),'#B93A08');
+  const r=await window.api.query("SELECT m.id,c.note,c.base_name,p.delivered_at,p.ref_po_id,(SELECT MAX(prices) FROM catalog) AS pr FROM stock_moves m LEFT JOIN customers c ON c.id=0 LEFT JOIN purchase_orders p ON p.id=0 LIMIT 1");
+  if(r.ok===false&&/stock_moves|note|base_name|delivered_at|ref_po_id|prices|does not exist/.test(r.error||''))updBar('이 버전을 쓰려면 Supabase의 SQL Editor에서 새 setup.sql을 한 번 실행해야 합니다. 그 전에는 재고, 거래처, 주문 화면이 제대로 동작하지 않습니다. '+updBtn('닫기','updClose()'),'#B93A08');
 }
 window.startApp=async()=>{
   const st=await api.appState();
@@ -2205,7 +2357,7 @@ window.startApp=async()=>{
   if(st.certError)gateMsg('<div class="info-box warn" style="margin-top:10px"><button class="btn gray" onclick="gateCaOff()">인증서 확인 끄고 다시 시도</button></div>');
 };
 window.gateCaOff=async()=>{
-  if(!confirm('DB 서버 인증서 확인을 끌까요? (접속은 계속 암호화됩니다)\n나중에 백업 · 연결 화면에서 새 인증서를 등록하세요.'))return;
+  if(!confirm('DB 서버 인증서 확인을 해제하시겠습니까? (접속은 계속 암호화됩니다)\n나중에 백업 · 연결 화면에서 새 인증서를 등록하세요.'))return;
   await api.cloudCaClear();const s=await api.reconnect();
   if(s.mode==='online'){closeGate();enterApp(s);}else showLogin(s.error||'');
 };
@@ -2221,12 +2373,13 @@ const PAGE_TABLES={
   cust:[['customers'],()=>renderCusts(_custPg)],
   catalog:[['catalog','stock_moves','purchase_orders'],()=>renderCatalog()],
   po:[['purchase_orders','payment_log','customers'],()=>refreshPO(_poPg)],
+  delivery:[['purchase_orders','payment_log','customers'],()=>refreshDelivery(_dv.pg)],
   receivable:[['purchase_orders','payment_log','customers'],()=>renderReceivable()],
   expense:[['expenses'],()=>refreshExp(_expPg)],
-  custReport:[['purchase_orders','customers','payment_log'],()=>refreshCR()],
+  custReport:[['purchase_orders','customers','payment_log'],()=>refreshCR(_crPg)],
   taxReport:[['purchase_orders','expenses'],()=>refreshTaxReport()],
   companyInfo:[['company_info'],null],
-  backup:[['expenses','purchase_orders','payment_log','customers','catalog','company_info'],()=>loadAudit()]
+  backup:[['expenses','purchase_orders','payment_log','customers','catalog','company_info'],()=>loadAudit(_auPg)]
 };
 function busyEditing(){
   if($('#mod')?.style.display==='flex')return true;
@@ -2236,7 +2389,7 @@ function busyEditing(){
 function showChangedBar(refresh){
   let b=document.getElementById('chgBar');
   if(!b){b=document.createElement('div');b.id='chgBar';document.body.appendChild(b);}
-  b.innerHTML='다른 컴퓨터나 휴대폰에서 바뀐 내용이 있습니다. <button id="chgBtn">새로 고침</button> <button id="chgX" title="닫기">×</button>';
+  b.innerHTML='다른 기기에서 변경된 내용이 있습니다. <button id="chgBtn">새로 고침</button> <button id="chgX" title="닫기">×</button>';
   $('#chgBtn').onclick=()=>{b.remove();if(refresh)refresh();else load(_curPage);};
   $('#chgX').onclick=()=>b.remove();
 }
@@ -2261,6 +2414,7 @@ function load(p){rollDay();_curPage=p;$('#hdAct').innerHTML='';const na=$('#note
   case'cust':return loadCust();
   case'catalog':return loadCatalog();
   case'po':return loadPO();
+  case'delivery':return loadDelivery();
   case'receivable':return loadReceivable();
   case'expense':return loadExpense();
   case'custReport':return loadCustReport();
@@ -2268,6 +2422,11 @@ function load(p){rollDay();_curPage=p;$('#hdAct').innerHTML='';const na=$('#note
   case'companyInfo':return loadCompanyInfo();
   case'backup':return loadBackup();
 }}
+// 저장 버튼을 빠르게 두 번 눌러도 한 번만 실행합니다. (입금, 거래처, 제품, 지출, 재고가 두 번 기록되지 않도록)
+for(const n of ['saveCust','updateCust','saveCatalog','updateCatalog','saveExpense','saveStock','savePO','updatePO','quickPay','applyPayment','rcvPay','aiSave','aiImport','uploadExpReceipt','toggleDelivered','genInvoice','delPayLog','delPO','saveRefund','delRefund','exportTaxXlsx','auditRestore','auditPurge','doImportOld']){
+  const f=window[n];let busy=false;
+  window[n]=async(...a)=>{if(busy)return;busy=true;try{return await f(...a);}finally{setTimeout(()=>{busy=false;},400);}};
+}
 startApp();
 
 // 위쪽 메뉴의 버전 표시

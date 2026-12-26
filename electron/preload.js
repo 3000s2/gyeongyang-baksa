@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   addCustomer: (data) => ipcRenderer.invoke('customer-add', data),
   updateCustomer: (data) => ipcRenderer.invoke('customer-update', data),
   saveExpense: (data) => ipcRenderer.invoke('expense-save', data),
+  refundPO: (data) => ipcRenderer.invoke('po-refund', data),
   addStock: (catalogId, kind, qty, note) => ipcRenderer.invoke('stock-add', catalogId, kind, qty, note),
   deleteStockMove: (moveId) => ipcRenderer.invoke('stock-delete', moveId),
   // Supabase 연결 · 로그인

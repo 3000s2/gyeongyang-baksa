@@ -39,9 +39,15 @@
 - 가게 이름 비교 규칙(`normName`, `sameShop`, `makeSuggester`)은 `src/app.js`와 `docs/core.js`의 `NAME MATCH` 블록에 똑같이 있고, DB에는 `norm_name`, `same_shop`, `suggest_category`로 같은 규칙이 있습니다. 하나를 고치면 셋 다 고칩니다. (테스트가 확인)
 - 입금(add_payment, delete_payment, pay_orders, recalc_payment), 새 주문(create_po), 거래처(add_customer, update_customer), 재고(add_stock, delete_stock_move, stock_sync_po), 배달 목록(delivery_orders, delivery_summary, unpaid_by_customer, order_form)은 `supabase/setup.sql`의 DB 함수가 처리합니다. 컴퓨터 앱(`electron/po-service.js`)과 휴대폰 앱(`docs/orders.js`)이 같은 함수를 부릅니다. 컴퓨터 앱의 주문 수정(savePO)만 JS의 calcTotals를 쓰며, create_po와 결과가 같은지 테스트가 확인합니다.
 - 지운 항목 되돌리기와 완전 삭제는 DB 함수 `restore_deleted`, `purge_deleted`가 변경 기록으로 처리합니다. 새 테이블을 되돌릴 수 있게 하려면 audit 트리거 목록과 두 함수에 함께 넣습니다.
+- 저장하는 화면 함수를 새로 만들면 `src/app.js` 맨 아래의 '두 번 누름 방지' 목록에 넣습니다. 금액 반올림은 `round2`/`r2`만 씁니다. (`Math.round(x*100)/100`은 DB와 1센트 어긋날 수 있음)
 - 매출과 지출은 모든 화면에서 HST를 뺀 금액(`total-tax_hst`, `amount`)으로 보여 주고, HST는 '받은 HST'와 '낸 HST'로 따로 보여 줍니다. 앱은 공제액이나 납부액, 환급액을 계산하지 않습니다. (회계사가 계산. 테스트가 확인)
 - 거래처 화면에는 이름, 전화, 주소, 노트만 둡니다. `customers.name`은 화면용 이름(같은 이름이면 'A', 'B', 'C'가 붙음), `base_name`은 원래 이름이며 인보이스에는 `base_name`을 씁니다. 이름은 반드시 add_customer와 update_customer로 저장합니다.
 - 배달 목록(휴대폰)은 배달할 주문 전부를 배달 예정일 순서로 묶어 보여 줍니다. (`delivery_orders`의 'todo') 배달 완료를 누른 시각은 `delivered_at`에 남습니다.
+- 환불은 `purchase_orders`의 `kind='refund'` 줄입니다. 수량과 금액이 마이너스라서 매출, HST, 입금 합계에서 저절로 빠집니다. 주문 건수를 셀 때는 환불을 빼고, 배달 목록에도 넣지 않습니다. 금액은 DB 함수 `refund_po`만 계산합니다. `payment_log.refund_id`가 있는 줄은 안 받은 돈에서 뺀 표시이며 실제로 오간 돈이 아닙니다.
+- HST는 품목의 `po_items.taxable`을 따릅니다. 새 주문은 제품(`catalog.taxable`)의 설정을 복사하므로, 제품 설정을 바꿔도 지난 주문은 그대로입니다. DB의 `hst_of`, `calcTotals`, `calcPOTotal`, `orderPreview`의 결과가 같아야 합니다.
+- 목록은 반드시 페이지로 나눕니다. 컴퓨터는 `renderPager`(이미 불러온 목록은 `pageOf`), 휴대폰은 `docs/core.js`의 `pageOf`, `pagerHtml`을 씁니다.
+- 화면 용어: 미수금(받을 돈), 잔액(주문의 남은 돈), 현재고, 출고 예정, 생산 필요, 생산 입고, 재고 실사 조정, 특이사항(거래처 노트), 매출 HST, 매입 HST, 매입 환불, HST 적용/미적용. 새 화면도 이 용어와 '-하시겠습니까?', '-하세요' 문체를 씁니다. 구어체는 쓰지 않습니다.
+- 판매 단위는 `UNITS`(src/app.js, docs/core.js)이고 단가는 `catalog.prices`(JSON 글자)입니다. `po_items.product_name`에는 '맛김치 1kg'처럼 단위까지 적고, `po_items.stock_qty`(트리거가 계산, kg)로 재고를 셉니다. 재고 계산에 `qty`를 쓰지 않습니다.
 - 만들 수량은 현황의 '이번에 만들 것'에서만 계산해 보여 주고, 주문 입력 화면에는 재고 안내를 넣지 않습니다. (사용자 결정)
 - 휴대폰의 주문 수정은 DB 함수 update_po를 씁니다. 금액 규칙은 create_po, calcTotals와 같아야 합니다. (테스트가 확인)
 - 거래처 노트는 새 주문에서 거래처를 고를 때 알림으로 띄웁니다. 인보이스에는 넣지 않습니다.
