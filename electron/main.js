@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, net, nativeImage } = require('electron');
+// 날짜 칸을 연-월-일 순서로 표시합니다. (영어 Windows에서는 월/일/연 순서라서 2026218처럼 연도부터 치면 숫자가 밀려 들어갑니다)
+app.commandLine.appendSwitch('lang', 'ko');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -199,6 +201,7 @@ ipcMain.handle('db-run', async (e, sql, p = []) => {
 // 여러 단계 저장 작업 (트랜잭션). 오류는 { ok:false, error }로 돌려줍니다.
 ipcMain.handle('po-save', (e, data) => svcCall(() => svc.savePO(needDb(), data)));
 ipcMain.handle('po-delete', (e, id) => svcCall(() => svc.deletePO(needDb(), id)));
+ipcMain.handle('po-cancel', (e, id, on) => svcCall(() => svc.cancelPO(needDb(), id, on)));
 ipcMain.handle('payment-add', (e, poId, amount, date, note) => svcCall(() => svc.addPayment(needDb(), poId, amount, date, note)));
 ipcMain.handle('payment-delete', (e, poId, logId) => svcCall(() => svc.deletePayment(needDb(), poId, logId)));
 ipcMain.handle('payment-multi', (e, poIds, amount, date, note) => svcCall(() => svc.payOrders(needDb(), poIds, amount, date, note)));
@@ -511,6 +514,18 @@ async function savePdf(pdfData, defaultName) {
 ipcMain.handle('generate-invoice-pdf', async (e, htmlContent) => {
   try { return await savePdf(await renderHtmlToPdf(htmlContent), `Invoice_${localDate()}.pdf`); }
   catch (err) { return { ok: false, error: err.message }; }
+});
+
+// IPC: 배달 목록 엑셀
+ipcMain.handle('export-delivery-xlsx', async (e, data) => {
+  const day = data.from === data.to ? data.from : `${data.from}_${data.to}`;
+  const r = await dialog.showSaveDialog({ title: '배달 목록 엑셀 저장', defaultPath: `배달목록_${day}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
+  if (r.canceled) return { ok: false };
+  try {
+    await require('./delivery-xlsx').write(r.filePath, data.orders);
+    await shell.openPath(r.filePath);
+    return { ok: true, path: r.filePath };
+  } catch (err) { return { ok: false, error: err.message }; }
 });
 
 // IPC: Export Tax Report to XLSX
@@ -891,9 +906,9 @@ ipcMain.handle('audit-purge', async (e, auditId) => {
 
 // ---------- 미사용 영수증 사진 정리 ----------
 // 지운 Expense의 사진처럼 어디에도 연결되지 않은 사진을 Supabase 저장소에서 삭제합니다.
-// 삭제한 항목을 복원할 수 있도록, 최근 30일 이내에 등록하거나 삭제한 사진은 보관합니다. (supabase/setup.sql의 orphan_receipts)
+// 삭제한 항목을 복원할 수 있도록, 최근 15일 이내에 등록하거나 삭제한 사진은 보관합니다. (supabase/setup.sql의 orphan_receipts)
 // 컴퓨터의 백업 폴더에 저장된 사진은 삭제하지 않습니다.
-const ORPHAN_DAYS = 30;
+const ORPHAN_DAYS = 15;
 async function findOrphanReceipts() {
   const rows = await needOnline().query('SELECT name, bytes FROM orphan_receipts(?)', [ORPHAN_DAYS]);
   return { count: rows.length, bytes: rows.reduce((s, r) => s + (Number(r.bytes) || 0), 0), names: rows.map(r => r.name) };
@@ -931,7 +946,7 @@ ipcMain.handle('cloud-usage', async () => {
     const db = needOnline();
     const r = await db.one('SELECT app_usage() AS u');
     const u = typeof r.u === 'string' ? JSON.parse(r.u) : r.u;
-    return { ok: true, dbBytes: Number(u.db_bytes) || 0, storageBytes: Number(u.storage_bytes) || 0, receiptBytes: Number(u.receipt_bytes) || 0,
+    return { ok: true, dbBytes: Number(u.db_bytes) || 0, appBytes: Number(u.app_bytes) || 0, storageBytes: Number(u.storage_bytes) || 0, receiptBytes: Number(u.receipt_bytes) || 0,
       receiptCount: Number(u.storage_count) || 0, dbLimit: FREE_DB_BYTES, storageLimit: FREE_STORAGE_BYTES, at: new Date().toISOString() };
   } catch (err) {
     if (/app_usage.*does not exist|function app_usage/i.test(err.message)) return { ok: false, error: '사용량 함수가 없습니다. Supabase SQL Editor에서 최신 setup.sql을 한 번 더 실행하세요.' };

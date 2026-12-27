@@ -271,6 +271,40 @@ ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS restock INTEGER DEFAULT 0;
 ALTER TABLE po_items ADD COLUMN IF NOT EXISTS ref_item_id BIGINT;
 ALTER TABLE payment_log ADD COLUMN IF NOT EXISTS refund_id BIGINT REFERENCES purchase_orders(id) ON DELETE CASCADE; -- 아직 미수금에서 뺀 환불
 CREATE INDEX IF NOT EXISTS idx_po_ref ON purchase_orders(ref_po_id);
+-- 주문 번호: 화면과 인보이스에 표시하는 번호입니다. id와 달리 환불이나 저장 실패로 건너뛰지 않습니다. (환불은 번호 없음)
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS order_no BIGINT;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM purchase_orders WHERE order_no IS NULL AND kind IS DISTINCT FROM 'refund') THEN -- 기존 주문은 지금까지 쓰던 번호(id)를 그대로 씁니다.
+    ALTER TABLE purchase_orders DISABLE TRIGGER USER;
+    UPDATE purchase_orders SET order_no = id WHERE order_no IS NULL AND kind IS DISTINCT FROM 'refund';
+    ALTER TABLE purchase_orders ENABLE TRIGGER USER;
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_po_order_no ON purchase_orders(order_no);
+-- 새 주문은 가장 큰 번호 + 1. 동시에 저장해도 겹치거나 비지 않도록 한 건씩 차례로 정합니다. 정해진 번호는 바꿀 수 없습니다.
+-- app.po_no: import(예전 DB 가져오기, 번호 그대로), restore(삭제한 주문 복원, 원래 번호가 비어 있으면 그 번호)
+CREATE OR REPLACE FUNCTION set_order_no()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE v_next BIGINT; v_want BIGINT; v_mode TEXT := coalesce(current_setting('app.po_no', true), '');
+BEGIN
+  IF TG_OP = 'UPDATE' THEN NEW.order_no := OLD.order_no; RETURN NEW; END IF;
+  IF NEW.kind = 'refund' THEN NEW.order_no := NULL; RETURN NEW; END IF;
+  PERFORM pg_advisory_xact_lock(7216001);
+  IF v_mode = 'import' THEN NEW.order_no := coalesce(NEW.order_no, NEW.id); RETURN NEW; END IF;
+  SELECT coalesce(max(order_no), 0) + 1 INTO v_next FROM purchase_orders;
+  IF v_mode = 'restore' THEN v_want := coalesce(NEW.order_no, NEW.id); END IF;
+  NEW.order_no := CASE WHEN v_want <= v_next AND NOT EXISTS (SELECT 1 FROM purchase_orders WHERE order_no = v_want) THEN v_want ELSE v_next END;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS po_order_no ON purchase_orders;
+CREATE TRIGGER po_order_no BEFORE INSERT OR UPDATE OF order_no ON purchase_orders FOR EACH ROW EXECUTE FUNCTION set_order_no();
+-- 배달 시간('10:00'), 배달비, 주문 경로(카카오, 인스타 등). delivery_address는 이 주문에만 쓰는 임시 배송 주소입니다. (비어 있으면 거래처 주소)
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_time TEXT DEFAULT '';
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(12,2) DEFAULT 0;
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS order_source TEXT DEFAULT '';
 ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ; -- 배달 완료를 누른 시각 (휴대폰의 '오늘 배달 완료')
 
 -- ---------- 거래처 숨기기 ----------
@@ -483,6 +517,18 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_row ON audit_log (table_name, row_id);
 
+-- 변경 기록은 최근 15일만 보관합니다. 새 기록이 남을 때와 하루 한 번 keep_alive에서 오래된 것을 지웁니다. (다른 저장과 겹치면 다음번에 지움)
+CREATE OR REPLACE FUNCTION prune_audit()
+RETURNS VOID
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+  DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE at < now() - INTERVAL '15 days' ORDER BY at LIMIT 1000 FOR UPDATE SKIP LOCKED);
+$$;
+REVOKE ALL ON FUNCTION prune_audit() FROM PUBLIC;
+DELETE FROM audit_log WHERE at < now() - INTERVAL '15 days';
+
 CREATE OR REPLACE FUNCTION audit_row()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -507,6 +553,7 @@ BEGIN
   IF TG_OP = 'UPDATE' AND v_old = v_new THEN RETURN NULL; END IF; -- 바뀐 것이 없으면 기록하지 않습니다.
   INSERT INTO audit_log (actor, action, table_name, row_id, old_data, new_data)
   VALUES (v_actor, TG_OP, TG_TABLE_NAME, COALESCE((v_new ->> 'id')::BIGINT, (v_old ->> 'id')::BIGINT), v_old, v_new);
+  IF EXISTS (SELECT 1 FROM audit_log WHERE at < now() - INTERVAL '15 days') THEN PERFORM prune_audit(); END IF;
   RETURN NULL;
 END;
 $$;
@@ -583,6 +630,7 @@ DECLARE
   v_children INTEGER := 0;
   v_fk TEXT;
 BEGIN
+  PERFORM set_config('app.po_no', 'restore', true);
   SELECT * INTO a FROM audit_log WHERE id = p_audit_id;
   IF NOT FOUND OR a.action <> 'DELETE' THEN RAISE EXCEPTION '삭제 기록이 아니어서 복원할 수 없습니다.'; END IF;
   IF a.old_data IS NULL THEN RAISE EXCEPTION '완전히 삭제한 항목이라 복원할 수 없습니다.'; END IF;
@@ -607,6 +655,10 @@ BEGIN
         IF restore_row(c.table_name, c.old_data) THEN v_children := v_children + 1; END IF;
       END LOOP;
     END IF;
+    IF a.table_name = 'catalog' THEN -- 제품을 지울 때 연결이 끊긴 주문 품목을 다시 연결합니다. (미배달 주문이 생산재고에 다시 나오도록)
+      UPDATE po_items i SET catalog_id = a.row_id FROM audit_log u
+      WHERE u.table_name = 'po_items' AND u.action = 'UPDATE' AND u.at = a.at AND u.row_id = i.id AND i.catalog_id IS NULL AND (u.old_data ->> 'catalog_id')::BIGINT = a.row_id;
+    END IF;
     IF a.table_name = 'payment_log' THEN PERFORM recalc_payment((a.old_data ->> 'po_id')::BIGINT); END IF; -- 입금 상태를 다시 계산합니다.
     IF a.table_name = 'purchase_orders' THEN PERFORM stock_sync_po(a.row_id); END IF; -- 이미 배달한 주문이면 재고에서 다시 뺍니다.
   EXCEPTION
@@ -615,7 +667,9 @@ BEGIN
     WHEN unique_violation THEN
       RAISE EXCEPTION '같은 번호를 가진 항목이 이미 있어서 복원할 수 없습니다.';
   END;
+  PERFORM set_config('app.po_no', '', true);
   RETURN jsonb_build_object('table', a.table_name, 'id', a.row_id, 'children', v_children,
+                            'no', CASE WHEN a.table_name = 'purchase_orders' THEN (SELECT order_no FROM purchase_orders WHERE id = a.row_id) END,
                             'po_id', a.old_data -> 'po_id', 'deleted_at', a.at);
 END;
 $$;
@@ -781,10 +835,34 @@ AS $$
     ELSE round(round(p_taxable_sub - p_disc * p_taxable_sub / p_sub, 2) * coalesce(p_rate, 0) / 100, 2) END;
 $$;
 
+-- 주문의 배달 정보를 확인하고 정리합니다. p에 없는 항목은 p_old의 값을 그대로 둡니다. (이전 버전의 앱이 저장해도 지워지지 않도록)
+-- 키: deliveryTime, deliveryFee, orderSource, deliveryAddress
+CREATE OR REPLACE FUNCTION po_extra(p JSONB, p_old JSONB, p_cust BIGINT)
+RETURNS JSONB
+LANGUAGE plpgsql
+AS $$
+DECLARE x JSONB := p_old || coalesce(p, '{}'::jsonb); v_time TEXT := trim(coalesce(x ->> 'deliveryTime', '')); v_fee NUMERIC := round(coalesce(NULLIF(x ->> 'deliveryFee', '')::NUMERIC, 0), 2); v_addr TEXT := trim(coalesce(x ->> 'deliveryAddress', ''));
+BEGIN
+  IF v_time <> '' AND v_time !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' THEN RAISE EXCEPTION '배달 시간을 확인하세요.'; END IF;
+  IF v_fee < 0 THEN RAISE EXCEPTION '배달비는 0 이상이어야 합니다.'; END IF;
+  IF v_addr = (SELECT trim(coalesce(address, '')) FROM customers WHERE id = p_cust) THEN v_addr := ''; END IF; -- 거래처 주소와 같으면 임시 주소가 아닙니다.
+  RETURN jsonb_build_object('time', v_time, 'fee', v_fee, 'source', trim(coalesce(x ->> 'orderSource', '')), 'address', v_addr);
+END;
+$$;
+CREATE OR REPLACE FUNCTION po_extra_of(o purchase_orders)
+RETURNS JSONB
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT jsonb_build_object('deliveryTime', o.delivery_time, 'deliveryFee', o.delivery_fee, 'orderSource', o.order_source, 'deliveryAddress', o.delivery_address);
+$$;
+
+DROP FUNCTION IF EXISTS create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC);
+DROP FUNCTION IF EXISTS update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT);
 CREATE OR REPLACE FUNCTION create_po(
   p_customer BIGINT, p_order_date TEXT, p_delivery_date TEXT, p_items JSONB,
   p_payment_method TEXT DEFAULT 'CASH', p_note TEXT DEFAULT '',
-  p_discount NUMERIC DEFAULT NULL, p_discount_type TEXT DEFAULT NULL, p_hst_rate NUMERIC DEFAULT NULL
+  p_discount NUMERIC DEFAULT NULL, p_discount_type TEXT DEFAULT NULL, p_hst_rate NUMERIC DEFAULT NULL, p_extra JSONB DEFAULT '{}'
 ) RETURNS JSONB
 LANGUAGE plpgsql
 AS $$
@@ -792,10 +870,11 @@ DECLARE
   c RECORD; it JSONB; cat RECORD;
   v_lines JSONB := '[]'::jsonb;
   v_sub NUMERIC := 0; v_dt TEXT; v_dv NUMERIC; v_disc NUMERIC; v_net NUMERIC; v_hr NUMERIC; v_hst NUMERIC;
-  v_qty NUMERIC; v_price NUMERIC; v_cat BIGINT; v_id BIGINT; v_tax INTEGER; v_unit TEXT; v_tsub NUMERIC := 0;
+  v_qty NUMERIC; v_price NUMERIC; v_cat BIGINT; v_id BIGINT; v_tax INTEGER; v_unit TEXT; v_tsub NUMERIC := 0; v_x JSONB; v_fee NUMERIC;
 BEGIN
   SELECT * INTO c FROM customers WHERE id = p_customer;
   IF NOT FOUND THEN RAISE EXCEPTION '거래처를 선택하세요.'; END IF;
+  v_x := po_extra(p_extra, '{"deliveryTime":"10:00"}', p_customer); v_fee := (v_x ->> 'fee')::NUMERIC;
   IF coalesce(p_order_date, '') !~ '^\d{4}-\d{2}-\d{2}$' THEN RAISE EXCEPTION '주문일을 입력하세요.'; END IF;
   FOR it IN SELECT * FROM jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) LOOP
     v_cat := NULLIF(it ->> 'catId', '')::BIGINT;
@@ -822,16 +901,17 @@ BEGIN
   v_net := round(v_sub - v_disc, 2);
   IF v_net < 0 THEN RAISE EXCEPTION '할인이 소계보다 큽니다.'; END IF;
   v_hr := coalesce(p_hst_rate, (SELECT tax_hst FROM company_info WHERE id = 1), 0);
-  v_hst := hst_of(v_sub, v_tsub, v_disc, v_hr);
+  v_hst := hst_of(v_sub, v_tsub, v_disc - v_fee, v_hr); -- 배달비의 HST는 품목 중 과세 품목의 비율을 따릅니다. (김치만 있으면 0)
   INSERT INTO purchase_orders (customer_id, order_date, delivery_date, discount, discount_type, tax_hst, tax_hst_rate,
-                               payment_method, subtotal, total, note, payment_status)
+                               payment_method, subtotal, total, note, payment_status, delivery_time, delivery_fee, order_source, delivery_address)
   VALUES (p_customer, p_order_date, coalesce(p_delivery_date, ''), v_dv, v_dt, v_hst, v_hr,
-          CASE WHEN p_payment_method IN ('E-transfer', 'Cheque') THEN p_payment_method ELSE 'CASH' END, v_sub, round(v_net + v_hst, 2), coalesce(p_note, ''), 'Unpaid')
+          CASE WHEN p_payment_method IN ('E-transfer', 'Cheque') THEN p_payment_method ELSE 'CASH' END, v_sub, round(v_net + v_fee + v_hst, 2), coalesce(p_note, ''), 'Unpaid',
+          v_x ->> 'time', v_fee, v_x ->> 'source', v_x ->> 'address')
   RETURNING id INTO v_id;
   INSERT INTO po_items (po_id, catalog_id, product_name, qty, price, total, taxable, unit)
   SELECT v_id, (l ->> 'cat')::BIGINT, l ->> 'name', (l ->> 'qty')::NUMERIC, (l ->> 'price')::NUMERIC, round((l ->> 'qty')::NUMERIC * (l ->> 'price')::NUMERIC, 2), (l ->> 'tax')::INTEGER, l ->> 'unit'
   FROM jsonb_array_elements(v_lines) AS l;
-  RETURN jsonb_build_object('id', v_id, 'subtotal', v_sub, 'discount', v_disc, 'hst', v_hst, 'total', round(v_net + v_hst, 2));
+  RETURN jsonb_build_object('id', v_id, 'no', (SELECT order_no FROM purchase_orders WHERE id = v_id), 'subtotal', v_sub, 'discount', v_disc, 'fee', v_fee, 'hst', v_hst, 'total', round(v_net + v_fee + v_hst, 2));
 END;
 $$;
 
@@ -857,7 +937,7 @@ AS $$
 DECLARE
   o purchase_orders%ROWTYPE; it RECORD; v_id BIGINT; v_lines JSONB := '[]'::jsonb;
   v_done NUMERIC; v_hleft NUMERIC; v_left NUMERIC; v_odisc NUMERIC; v_all BOOLEAN;
-  v_sub NUMERIC := 0; v_tsub NUMERIC := 0; v_hst NUMERIC := 0; v_total NUMERIC; v_off NUMERIC; v_cash NUMERIC; v_qty NUMERIC;
+  v_sub NUMERIC := 0; v_tsub NUMERIC := 0; v_hst NUMERIC := 0; v_total NUMERIC; v_off NUMERIC; v_cash NUMERIC; v_fee NUMERIC := 0;
 BEGIN
   SELECT * INTO o FROM purchase_orders WHERE id = p_po FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION '주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'; END IF;
@@ -869,7 +949,7 @@ BEGIN
   IF jsonb_array_length(coalesce(p_items, '[]'::jsonb)) > 0 THEN
     -- 미배달 주문을 반품으로 줄이면 '생산 필요'과 재고가 어긋나므로, 주문 수정으로 줄이게 합니다.
     IF coalesce(o.delivered, 0) = 0 THEN RAISE EXCEPTION '미배달 주문은 품목 반품을 등록할 수 없습니다. [수정]에서 수량을 변경하세요.'; END IF;
-    v_odisc := o.subtotal - (o.total - o.tax_hst); -- 원래 주문의 할인 금액
+    v_odisc := o.subtotal + coalesce(o.delivery_fee, 0) - (o.total - o.tax_hst); -- 원래 주문의 할인 금액
     FOR it IN SELECT i.*, round(x.qty, 3) AS back,
                 i.qty + coalesce((SELECT sum(r.qty) FROM po_items r WHERE r.ref_item_id = i.id), 0) AS remain
               FROM (SELECT (e ->> 'itemId')::BIGINT AS item_id, sum(coalesce(NULLIF(e ->> 'qty', '')::NUMERIC, 0)) AS qty FROM jsonb_array_elements(p_items) e GROUP BY 1) x
@@ -887,13 +967,15 @@ BEGIN
       v_hst := least(hst_of(o.subtotal, v_tsub, v_odisc, o.tax_hst_rate), v_hleft);
       v_total := round(v_sub - v_odisc * v_sub / o.subtotal, 2) + v_hst;
     ELSE v_total := 0; END IF;
-    -- 모든 품목을 다 돌려받으면 남은 금액 전부를 돌려줍니다. (나눠서 환불해도 1센트가 남지 않도록)
+    -- 배달비는 품목을 일부만 반품하면 돌려주지 않습니다.
+    -- 모든 품목을 다 돌려받으면 배달비까지 남은 금액 전부를 돌려줍니다. (나눠서 환불해도 1센트가 남지 않도록)
     SELECT (SELECT sum(qty) FROM po_items WHERE po_id = p_po)
          = coalesce((SELECT -sum(r.qty) FROM po_items r JOIN purchase_orders p ON p.id = r.po_id WHERE p.ref_po_id = p_po AND r.ref_item_id IS NOT NULL), 0)
          + (SELECT sum((l ->> 'qty')::NUMERIC) FROM jsonb_array_elements(v_lines) l) INTO v_all;
     IF v_all OR v_total > v_left THEN v_total := v_left; v_hst := least(v_hleft, v_left); END IF;
     -- 남은 HST가 남은 금액보다 커지지 않게 합니다.
     v_hst := greatest(v_hst, v_hleft - (v_left - v_total));
+    IF v_all AND o.subtotal > 0 THEN v_fee := least(coalesce(o.delivery_fee, 0), greatest(v_total - v_hst - (v_sub - round(v_odisc * v_sub / o.subtotal, 2)), 0)); END IF;
   ELSE
     v_total := round(coalesce(p_amount, 0), 2);
     IF v_total <= 0 THEN RAISE EXCEPTION '환불 금액을 입력하세요.'; END IF;
@@ -906,9 +988,9 @@ BEGIN
   v_cash := v_total - v_off;
   IF coalesce(p_dry, FALSE) THEN RETURN jsonb_build_object('total', v_total, 'hst', v_hst, 'offset', v_off, 'cash', v_cash, 'left', v_left); END IF;
   INSERT INTO purchase_orders (kind, ref_po_id, customer_id, order_date, delivery_date, delivered, restock, discount, discount_type, tax_hst, tax_hst_rate,
-                               payment_method, payment_status, subtotal, total, note)
-  VALUES ('refund', p_po, o.customer_id, p_date, p_date, 1, CASE WHEN p_restock THEN 1 ELSE 0 END, -(v_sub - (v_total - v_hst)), '$', -v_hst, o.tax_hst_rate,
-          CASE p_method WHEN '이체' THEN 'E-transfer' WHEN '체크' THEN 'Cheque' ELSE 'CASH' END, 'Paid', -v_sub, -v_total, trim(coalesce(p_note, '')))
+                               payment_method, payment_status, subtotal, total, note, delivery_fee)
+  VALUES ('refund', p_po, o.customer_id, p_date, p_date, 1, CASE WHEN p_restock THEN 1 ELSE 0 END, -(v_sub + v_fee - (v_total - v_hst)), '$', -v_hst, o.tax_hst_rate,
+          CASE p_method WHEN '이체' THEN 'E-transfer' WHEN '체크' THEN 'Cheque' ELSE 'CASH' END, 'Paid', -v_sub, -v_total, trim(coalesce(p_note, '')), -v_fee)
   RETURNING id INTO v_id;
   INSERT INTO po_items (po_id, catalog_id, product_name, qty, price, total, taxable, ref_item_id, unit)
   SELECT v_id, (l ->> 'cat')::BIGINT, l ->> 'name', -(l ->> 'qty')::NUMERIC, (l ->> 'price')::NUMERIC, -round((l ->> 'qty')::NUMERIC * (l ->> 'price')::NUMERIC, 2), (l ->> 'tax')::INTEGER, (l ->> 'item')::BIGINT, coalesce(l ->> 'unit', '')
@@ -933,6 +1015,10 @@ BEGIN
     PERFORM recalc_payment(OLD.ref_po_id);
   ELSIF EXISTS (SELECT 1 FROM purchase_orders WHERE ref_po_id = OLD.id) THEN
     RAISE EXCEPTION '환불이 등록된 주문입니다. 삭제하려면 환불 기록을 먼저 삭제하세요.';
+  ELSE -- 주문 번호가 중간에 비지 않도록, 인보이스를 발행하지 않은 가장 최근 주문만 삭제할 수 있습니다. 그 밖의 주문은 취소합니다.
+    PERFORM pg_advisory_xact_lock(7216001);
+    IF coalesce(OLD.invoice_date, '') <> '' THEN RAISE EXCEPTION '인보이스를 발행한 주문은 삭제할 수 없습니다. [주문 취소]를 이용하세요.'; END IF;
+    IF EXISTS (SELECT 1 FROM purchase_orders WHERE order_no > OLD.order_no) THEN RAISE EXCEPTION '가장 최근 주문만 삭제할 수 있습니다. 이 주문은 [주문 취소]를 이용하세요.'; END IF;
   END IF;
   RETURN OLD;
 END;
@@ -940,17 +1026,48 @@ $$;
 DROP TRIGGER IF EXISTS po_delete_guard ON purchase_orders;
 CREATE TRIGGER po_delete_guard BEFORE DELETE ON purchase_orders FOR EACH ROW EXECUTE FUNCTION po_before_delete();
 
+-- 주문 취소와 취소 해제. 취소한 주문은 번호와 내용이 남고 매출, 미수금, 재고, 배달 목록에서 제외됩니다.
+CREATE OR REPLACE FUNCTION check_po_cancel(p_id BIGINT)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM purchase_orders WHERE ref_po_id = p_id) THEN RAISE EXCEPTION '환불이 등록된 주문은 취소할 수 없습니다.'; END IF;
+  -- 받은 돈이 기록에서 사라지지 않게 합니다.
+  IF EXISTS (SELECT 1 FROM payment_log WHERE po_id = p_id) THEN RAISE EXCEPTION '입금 기록이 있는 주문은 취소할 수 없습니다. 돈을 돌려주었으면 [환불 · 반품]을, 입금을 잘못 기록했으면 입금 기록을 먼저 삭제하세요.'; END IF;
+END;
+$$;
+CREATE OR REPLACE FUNCTION cancel_po(p_id BIGINT, p_on BOOLEAN)
+RETURNS JSONB
+LANGUAGE plpgsql
+AS $$
+DECLARE o purchase_orders%ROWTYPE;
+BEGIN
+  SELECT * INTO o FROM purchase_orders WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION '주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'; END IF;
+  IF o.kind = 'refund' THEN RAISE EXCEPTION '환불 기록은 취소할 수 없습니다. 환불 기록을 삭제하세요.'; END IF;
+  IF p_on AND o.payment_status IS DISTINCT FROM 'Cancelled' THEN
+    PERFORM check_po_cancel(p_id);
+    UPDATE purchase_orders SET payment_status = 'Cancelled' WHERE id = p_id;
+  ELSIF NOT p_on AND o.payment_status = 'Cancelled' THEN
+    UPDATE purchase_orders SET payment_status = 'Unpaid' WHERE id = p_id;
+    PERFORM recalc_payment(p_id);
+  END IF;
+  RETURN jsonb_build_object('id', p_id, 'no', o.order_no);
+END;
+$$;
+
 -- 주문 수정 (휴대폰 앱). 할인과 HST 세율은 주문에 있던 값을 그대로 쓰고 금액만 다시 계산합니다.
 -- p_items: [{catId, name, qty, price}] (price를 비우면 제품 목록의 가격. 지운 제품은 catId 없이 name과 price로 남깁니다)
 -- p_version이 지금 번호와 다르면 저장하지 않습니다. (다른 사람이 먼저 바꿨거나 입금을 기록한 경우)
 CREATE OR REPLACE FUNCTION update_po(
-  p_id BIGINT, p_version INTEGER, p_customer BIGINT, p_order_date TEXT, p_delivery_date TEXT, p_items JSONB, p_payment_method TEXT, p_note TEXT
+  p_id BIGINT, p_version INTEGER, p_customer BIGINT, p_order_date TEXT, p_delivery_date TEXT, p_items JSONB, p_payment_method TEXT, p_note TEXT, p_extra JSONB DEFAULT '{}'
 ) RETURNS JSONB
 LANGUAGE plpgsql
 AS $$
 DECLARE
   o purchase_orders%ROWTYPE; it JSONB; cat RECORD; v_lines JSONB := '[]'::jsonb;
-  v_sub NUMERIC := 0; v_disc NUMERIC; v_net NUMERIC; v_hst NUMERIC; v_qty NUMERIC; v_price NUMERIC; v_cat BIGINT; v_name TEXT; v_before TEXT; v_after TEXT; v_pay JSONB; v_unit TEXT; v_tax INTEGER; v_tsub NUMERIC := 0;
+  v_sub NUMERIC := 0; v_disc NUMERIC; v_net NUMERIC; v_hst NUMERIC; v_qty NUMERIC; v_price NUMERIC; v_cat BIGINT; v_name TEXT; v_before TEXT; v_after TEXT; v_pay JSONB; v_unit TEXT; v_tax INTEGER; v_tsub NUMERIC := 0; v_x JSONB; v_fee NUMERIC;
 BEGIN
   SELECT * INTO o FROM purchase_orders WHERE id = p_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION '주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'; END IF;
@@ -977,11 +1094,13 @@ BEGIN
   v_disc := CASE WHEN o.discount_type = '%' THEN round(v_sub * coalesce(o.discount, 0) / 100, 2) ELSE round(coalesce(o.discount, 0), 2) END;
   v_net := round(v_sub - v_disc, 2);
   IF v_net < 0 THEN RAISE EXCEPTION '이 주문의 할인이 소계보다 큽니다. 컴퓨터 앱에서 할인을 먼저 수정하세요.'; END IF;
-  v_hst := hst_of(v_sub, v_tsub, v_disc, o.tax_hst_rate);
+  v_x := po_extra(p_extra, po_extra_of(o), p_customer); v_fee := (v_x ->> 'fee')::NUMERIC;
+  v_hst := hst_of(v_sub, v_tsub, v_disc - v_fee, o.tax_hst_rate);
   SELECT string_agg(k || ':' || q, ',' ORDER BY k) INTO v_before FROM (SELECT catalog_id || '/' || coalesce(unit, '') AS k, sum(qty)::NUMERIC(14,3) AS q FROM po_items WHERE po_id = p_id AND catalog_id IS NOT NULL GROUP BY 1) b;
   UPDATE purchase_orders SET customer_id = p_customer, order_date = p_order_date, delivery_date = coalesce(p_delivery_date, ''),
     payment_method = CASE WHEN p_payment_method IN ('E-transfer', 'Cheque') THEN p_payment_method ELSE 'CASH' END,
-    subtotal = v_sub, tax_hst = v_hst, total = round(v_net + v_hst, 2), note = coalesce(p_note, '')
+    subtotal = v_sub, tax_hst = v_hst, total = round(v_net + v_fee + v_hst, 2), note = coalesce(p_note, ''),
+    delivery_time = v_x ->> 'time', delivery_fee = v_fee, order_source = v_x ->> 'source', delivery_address = v_x ->> 'address'
   WHERE id = p_id;
   DELETE FROM po_items WHERE po_id = p_id;
   INSERT INTO po_items (po_id, catalog_id, product_name, qty, price, total, taxable, unit)
@@ -990,7 +1109,7 @@ BEGIN
   SELECT string_agg(k || ':' || q, ',' ORDER BY k) INTO v_after FROM (SELECT catalog_id || '/' || coalesce(unit, '') AS k, sum(qty)::NUMERIC(14,3) AS q FROM po_items WHERE po_id = p_id AND catalog_id IS NOT NULL GROUP BY 1) b;
   IF coalesce(o.delivered, 0) = 1 AND v_before IS DISTINCT FROM v_after THEN PERFORM stock_sync_po(p_id); END IF;
   v_pay := recalc_payment(p_id);
-  RETURN jsonb_build_object('id', p_id, 'subtotal', v_sub, 'hst', v_hst, 'total', round(v_net + v_hst, 2), 'paid', v_pay -> 'paid', 'status', v_pay -> 'status');
+  RETURN jsonb_build_object('id', p_id, 'subtotal', v_sub, 'hst', v_hst, 'total', round(v_net + v_fee + v_hst, 2), 'paid', v_pay -> 'paid', 'status', v_pay -> 'status');
 END;
 $$;
 
@@ -1228,10 +1347,11 @@ STABLE
 AS $$
   SELECT coalesce(jsonb_agg(s.x ORDER BY s.sort1, s.sort2 DESC), '[]'::jsonb) FROM (
     SELECT jsonb_build_object(
-        'id', po.id, 'order_date', po.order_date, 'delivery_date', po.delivery_date, 'delivered', po.delivered,
+        'id', po.id, 'no', po.order_no, 'last_no', (SELECT max(order_no) FROM purchase_orders), 'order_date', po.order_date, 'delivery_date', po.delivery_date, 'delivered', po.delivered,
         'total', po.total, 'paid', po.paid_amount, 'remaining', greatest(round(po.total - po.paid_amount, 2), 0),
         'status', po.payment_status, 'method', po.payment_method, 'note', po.note,
-        'cust_id', c.cust_id, 'name', c.name, 'cust_note', coalesce(c.note, ''), 'phone', c.phone, 'address', coalesce(NULLIF(po.delivery_address, ''), c.address), 'customer_id', c.id,
+        'cust_id', c.cust_id, 'name', c.name, 'cust_note', coalesce(c.note, ''), 'phone', c.phone, 'address', coalesce(NULLIF(po.delivery_address, ''), c.address), 'cust_address', coalesce(c.address, ''), 'temp_address', CASE WHEN coalesce(po.delivery_address, '') <> coalesce(c.address, '') THEN coalesce(po.delivery_address, '') ELSE '' END,
+        'delivery_time', coalesce(po.delivery_time, ''), 'delivery_fee', coalesce(po.delivery_fee, 0), 'order_source', coalesce(po.order_source, ''), 'customer_id', c.id,
         'count', count(*) OVER (), -- 조건에 맞는 전체 건수 (페이지 나누기)
         'refunded', coalesce((SELECT -sum(r.total) FROM purchase_orders r WHERE r.ref_po_id = po.id), 0),
         'version', po.row_version, 'discount', po.discount, 'discount_type', po.discount_type, 'hst_rate', po.tax_hst_rate, 'invoice_date', coalesce(po.invoice_date, ''),
@@ -1239,7 +1359,7 @@ AS $$
                     'returned', coalesce((SELECT -sum(r.qty) FROM po_items r WHERE r.ref_item_id = i.id), 0), 'price', i.price, 'total', i.total) ORDER BY i.id), '[]'::jsonb) FROM po_items i WHERE i.po_id = po.id),
         'payments', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'amount', l.amount, 'date', l.date, 'note', l.note, 'refund', l.refund_id) ORDER BY l.id), '[]'::jsonb) FROM payment_log l WHERE l.po_id = po.id)
       ) AS x,
-      CASE WHEN p_filter = 'todo' THEN coalesce(po.delivered, 0)::TEXT || coalesce(NULLIF(po.delivery_date, ''), '9999') || po.order_date || lpad(po.id::TEXT, 12, '0') ELSE '' END AS sort1,
+      CASE WHEN p_filter = 'todo' THEN coalesce(po.delivered, 0)::TEXT || coalesce(NULLIF(po.delivery_date, ''), '9999') || coalesce(NULLIF(po.delivery_time, ''), '99:99') || po.order_date || lpad(po.id::TEXT, 12, '0') ELSE '' END AS sort1,
       po.order_date || lpad(po.id::TEXT, 12, '0') AS sort2
     FROM purchase_orders po LEFT JOIN customers c ON c.id = po.customer_id
     WHERE po.payment_status IS DISTINCT FROM 'Cancelled' AND po.kind IS DISTINCT FROM 'refund'
@@ -1250,12 +1370,13 @@ AS $$
             ELSE TRUE END
       -- 검색: 이름, 전화, 주소 / 전화는 숫자만 4자리 이상 / '#12'나 숫자 3자리 이하는 주문 번호 ('#12'는 주문 번호만 찾음. 주소의 '#12-5 King St'와 섞이지 않도록)
       AND (coalesce(trim(p_search), '') = ''
-           OR p_search !~ '^\s*#\s*[0-9]+\s*$' AND lower(coalesce(c.name, '') || ' ' || coalesce(c.phone, '') || ' ' || coalesce(c.address, ''))
+           OR p_search = 'id:' || po.id -- 앱이 주문 하나를 다시 읽을 때
+           OR p_search !~ '^\s*#\s*[0-9]+\s*$' AND lower(coalesce(c.name, '') || ' ' || coalesce(c.phone, '') || ' ' || coalesce(c.address, '') || ' ' || coalesce(po.delivery_address, ''))
               LIKE '%' || lower(trim(p_search)) || '%'
            OR (length(regexp_replace(p_search, '[^0-9]', '', 'g')) >= 4 AND p_search !~ '^\s*#'
                AND regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') LIKE '%' || regexp_replace(p_search, '[^0-9]', '', 'g') || '%')
            OR (p_search ~ '^\s*#?\s*[0-9]{1,9}\s*$' AND (p_search ~ '#' OR length(trim(p_search)) <= 3)
-               AND po.id = regexp_replace(p_search, '[^0-9]', '', 'g')::BIGINT))
+               AND po.order_no = regexp_replace(p_search, '[^0-9]', '', 'g')::BIGINT))
     ORDER BY sort1, sort2 DESC
     LIMIT greatest(least(coalesce(p_limit, 50), 200), 1) OFFSET greatest(coalesce(p_offset, 0), 0)
   ) s;
@@ -1271,7 +1392,7 @@ AS $$
     SELECT jsonb_build_object(
         'customer_id', c.id, 'cust_id', c.cust_id, 'name', c.name, 'phone', c.phone,
         'owed', round(sum(po.total - po.paid_amount), 2), 'count', count(*), 'oldest', min(po.order_date),
-        'orders', jsonb_agg(jsonb_build_object('id', po.id, 'order_date', po.order_date, 'delivery_date', po.delivery_date, 'total', po.total,
+        'orders', jsonb_agg(jsonb_build_object('id', po.id, 'no', po.order_no, 'order_date', po.order_date, 'delivery_date', po.delivery_date, 'total', po.total,
                                                'paid', po.paid_amount, 'remaining', round(po.total - po.paid_amount, 2)) ORDER BY po.order_date, po.id)
       ) AS g
     FROM purchase_orders po JOIN customers c ON c.id = po.customer_id
@@ -1290,6 +1411,7 @@ AS $$
   SELECT jsonb_build_object(
     'catalog', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'price', price, 'unit', coalesce(unit, ''), 'taxable', coalesce(taxable, 0), 'prices', coalesce(NULLIF(prices, ''), '{}')::JSONB) ORDER BY name), '[]'::jsonb) FROM catalog),
     'hst_rate', coalesce((SELECT tax_hst FROM company_info WHERE id = 1), 0),
+    'sources', (SELECT coalesce(jsonb_agg(DISTINCT order_source), '[]'::jsonb) FROM purchase_orders WHERE coalesce(order_source, '') <> ''), -- 지금까지 입력한 주문 경로
     'customers', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', id, 'cust_id', cust_id, 'name', name, 'phone', phone, 'address', address, 'note', coalesce(note, '')) ORDER BY name), '[]'::jsonb)
                   FROM (SELECT * FROM customers WHERE active = 1
                           AND (coalesce(trim(p_search), '') = '' OR lower(name || ' ' || coalesce(phone, '')) LIKE '%' || lower(trim(p_search)) || '%')
@@ -1322,6 +1444,7 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
+  SELECT prune_audit();
   SELECT 'ok ' || to_char(now(), 'YYYY-MM-DD HH24:MI:SS') || ' (' || (SELECT COUNT(*) FROM company_info)::TEXT || ')';
 $$;
 
@@ -1340,7 +1463,7 @@ DECLARE
   o purchase_orders%ROWTYPE; l RECORD; v_id BIGINT := NULLIF(p ->> 'id', '')::BIGINT; v_cust BIGINT := NULLIF(p ->> 'customerId', '')::BIGINT;
   v_disc NUMERIC := coalesce(NULLIF(p ->> 'discount', '')::NUMERIC, 0); v_dt TEXT := CASE WHEN p ->> 'discountType' = '%' THEN '%' ELSE '$' END;
   v_hr NUMERIC := coalesce(NULLIF(p ->> 'hstRate', '')::NUMERIC, 0); v_cancel BOOLEAN := coalesce((p ->> 'cancelled')::BOOLEAN, FALSE);
-  v_sub NUMERIC; v_tsub NUMERIC; v_da NUMERIC; v_net NUMERIC; v_hst NUMERIC; v_total NUMERIC; v_lines JSONB; v_before TEXT; v_after TEXT;
+  v_sub NUMERIC; v_tsub NUMERIC; v_da NUMERIC; v_net NUMERIC; v_hst NUMERIC; v_total NUMERIC; v_lines JSONB; v_before TEXT; v_after TEXT; v_x JSONB; v_fee NUMERIC;
 BEGIN
   IF v_cust IS NULL OR NOT EXISTS (SELECT 1 FROM customers WHERE id = v_cust) THEN RAISE EXCEPTION '거래처를 선택하세요.'; END IF;
   IF coalesce(p ->> 'orderDate', '') !~ '^\d{4}-\d{2}-\d{2}$' THEN RAISE EXCEPTION '주문일을 입력하세요.'; END IF;
@@ -1359,23 +1482,27 @@ BEGIN
   v_da := CASE WHEN v_dt = '%' THEN round(v_sub * v_disc / 100, 2) ELSE round(v_disc, 2) END;
   v_net := round(v_sub - v_da, 2);
   IF v_net < 0 THEN RAISE EXCEPTION '할인이 소계보다 큽니다.'; END IF;
-  v_hst := hst_of(v_sub, v_tsub, v_da, v_hr);
-  v_total := round(v_net + v_hst, 2);
+  IF v_id IS NOT NULL THEN SELECT * INTO o FROM purchase_orders WHERE id = v_id FOR UPDATE; END IF;
+  v_x := po_extra(p, CASE WHEN o.id IS NULL THEN '{"deliveryTime":"10:00"}'::jsonb ELSE po_extra_of(o) END, v_cust); v_fee := (v_x ->> 'fee')::NUMERIC;
+  v_hst := hst_of(v_sub, v_tsub, v_da - v_fee, v_hr);
+  v_total := round(v_net + v_fee + v_hst, 2);
   IF v_id IS NOT NULL THEN
-    SELECT * INTO o FROM purchase_orders WHERE id = v_id FOR UPDATE;
-    IF NOT FOUND THEN RAISE EXCEPTION '주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'; END IF;
+    IF o.id IS NULL THEN RAISE EXCEPTION '주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'; END IF;
     IF NULLIF(p ->> 'version', '') IS NOT NULL AND o.row_version <> (p ->> 'version')::INTEGER THEN RETURN jsonb_build_object('conflict', TRUE); END IF;
     PERFORM check_po_editable(v_id);
+    IF v_cancel AND o.payment_status IS DISTINCT FROM 'Cancelled' THEN PERFORM check_po_cancel(v_id); END IF;
     SELECT string_agg(k || ':' || q, ',' ORDER BY k) INTO v_before FROM (SELECT catalog_id || '/' || coalesce(unit, '') AS k, sum(qty)::NUMERIC(14,3) AS q FROM po_items WHERE po_id = v_id AND catalog_id IS NOT NULL GROUP BY 1) b;
     -- 입금 상태는 입금 기록으로 다시 계산합니다. 취소만 사용자가 직접 지정하거나 해제할 수 있습니다.
     UPDATE purchase_orders SET customer_id = v_cust, order_date = p ->> 'orderDate', delivery_date = coalesce(p ->> 'deliveryDate', ''), discount = v_disc, discount_type = v_dt,
       tax_hst = v_hst, tax_hst_rate = v_hr, payment_method = coalesce(NULLIF(p ->> 'paymentMethod', ''), 'CASH'), subtotal = v_sub, total = v_total, note = coalesce(p ->> 'note', ''),
+      delivery_time = v_x ->> 'time', delivery_fee = v_fee, order_source = v_x ->> 'source', delivery_address = v_x ->> 'address',
       payment_status = CASE WHEN v_cancel THEN 'Cancelled' WHEN o.payment_status = 'Cancelled' THEN 'Unpaid' ELSE o.payment_status END
     WHERE id = v_id;
     DELETE FROM po_items WHERE po_id = v_id;
   ELSE
-    INSERT INTO purchase_orders (customer_id, order_date, delivery_date, discount, discount_type, tax_hst, tax_hst_rate, payment_method, subtotal, total, note, payment_status)
+    INSERT INTO purchase_orders (customer_id, order_date, delivery_date, discount, discount_type, tax_hst, tax_hst_rate, payment_method, subtotal, total, note, delivery_time, delivery_fee, order_source, delivery_address, payment_status)
     VALUES (v_cust, p ->> 'orderDate', coalesce(p ->> 'deliveryDate', ''), v_disc, v_dt, v_hst, v_hr, coalesce(NULLIF(p ->> 'paymentMethod', ''), 'CASH'), v_sub, v_total, coalesce(p ->> 'note', ''),
+            v_x ->> 'time', v_fee, v_x ->> 'source', v_x ->> 'address',
             CASE WHEN v_cancel THEN 'Cancelled' ELSE 'Unpaid' END)
     RETURNING id INTO v_id;
   END IF;
@@ -1387,7 +1514,7 @@ BEGIN
     IF v_before IS DISTINCT FROM v_after THEN PERFORM stock_sync_po(v_id); END IF; -- 이미 배달한 주문의 수량을 수정하면 재고도 맞춥니다.
   END IF;
   PERFORM recalc_payment(v_id);
-  RETURN jsonb_build_object('id', v_id, 'subtotal', v_sub, 'discountAmount', v_da, 'net', v_net, 'hst', v_hst, 'total', v_total);
+  RETURN jsonb_build_object('id', v_id, 'subtotal', v_sub, 'discountAmount', v_da, 'net', v_net, 'fee', v_fee, 'hst', v_hst, 'total', v_total);
 END;
 $$;
 
@@ -1455,6 +1582,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM customers) OR EXISTS (SELECT 1 FROM catalog) OR EXISTS (SELECT 1 FROM materials) OR EXISTS (SELECT 1 FROM purchase_orders) OR EXISTS (SELECT 1 FROM expenses) THEN
     RAISE EXCEPTION 'Supabase에 이미 데이터가 있습니다. 가져오기는 비어 있는 DB에만 할 수 있습니다.';
   END IF;
+  PERFORM set_config('app.po_no', 'import', true); -- 주문 번호를 원래대로 둡니다.
   FOREACH t IN ARRAY ARRAY['company_info','settings','id_counters','material_db','materials','customers','catalog','purchase_orders','po_items','payment_log','expenses','expense_items','stock_moves'] LOOP
     CONTINUE WHEN NOT p ? t;
     IF t IN ('company_info', 'settings', 'id_counters') AND jsonb_array_length(p -> t) > 0 THEN EXECUTE format('DELETE FROM %I', t); END IF;
@@ -1465,6 +1593,7 @@ BEGIN
     END IF;
     v_out := v_out || jsonb_build_object(t, jsonb_array_length(p -> t));
   END LOOP;
+  PERFORM set_config('app.po_no', '', true);
   PERFORM backfill_customer_names(); -- 예전 DB에 같은 이름이 있으면 A, B, C를 붙입니다.
   FOREACH t IN ARRAY ARRAY['material_db','materials','customers','catalog','purchase_orders','po_items','payment_log','expenses','expense_items','stock_moves'] LOOP
     EXECUTE format('SELECT count(setval(pg_get_serial_sequence(%L, ''id''), coalesce((SELECT max(id) FROM %I), 0) + 1, false))', t, t) INTO v_n;
@@ -1484,7 +1613,7 @@ AS $$
 DECLARE
   v_bare TEXT; v_kind TEXT; v_sql TEXT := ''; v_tok TEXT; v_n INTEGER := 0; v_m TEXT[]; v_rows JSONB; v_cnt BIGINT;
   c_tables CONSTANT TEXT[] := ARRAY['company_info','settings','id_counters','material_db','materials','customers','catalog','purchase_orders','po_items','payment_log','expenses','expense_items','expense_drafts','stock_moves','audit_log'];
-  c_funcs CONSTANT TEXT[] := ARRAY['count','sum','min','max','coalesce','nullif','round','abs','cast','lower','upper','trim','substr','length','replace','case','when','then','else','and','or','not','in','on','as','exists','values','select','from','where','over','by','filter','add_payment','delete_payment','pay_orders','refund_po','add_stock','add_stock_units','delete_stock_move','delete_stock_moves','add_customer','update_customer','save_receipt_draft','restore_deleted','purge_deleted','recalc_payment','set_delivered','save_po','save_expense','app_columns','orphan_receipts','app_usage','import_data'];
+  c_funcs CONSTANT TEXT[] := ARRAY['count','sum','min','max','coalesce','nullif','round','abs','cast','lower','upper','trim','substr','length','replace','case','when','then','else','and','or','not','in','on','as','exists','values','select','from','where','over','by','filter','add_payment','delete_payment','pay_orders','refund_po','cancel_po','add_stock','add_stock_units','delete_stock_move','delete_stock_moves','add_customer','update_customer','save_receipt_draft','restore_deleted','purge_deleted','recalc_payment','set_delivered','save_po','save_expense','app_columns','orphan_receipts','app_usage','import_data'];
 BEGIN
   IF p_sql IS NULL OR length(p_sql) > 20000 THEN RAISE EXCEPTION '허용되지 않는 SQL입니다. (길이)'; END IF;
   -- 문자열을 비우고 나머지 글자만 검사합니다.
@@ -1537,8 +1666,8 @@ GRANT EXECUTE ON FUNCTION save_receipt_draft(BIGINT, TEXT, TEXT, DOUBLE PRECISIO
 GRANT EXECUTE ON FUNCTION restore_deleted(BIGINT), purge_deleted(BIGINT) TO authenticated;
 GRANT EXECUTE ON FUNCTION norm_name(TEXT), same_shop(TEXT, TEXT), suggest_category(TEXT, TEXT) TO authenticated;
 -- 주문 · 입금 함수 (배달 · 입금 탭)
-GRANT EXECUTE ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT) TO authenticated;
-REVOKE ALL ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC, JSONB), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, JSONB), po_extra(JSONB, JSONB, BIGINT), po_extra_of(purchase_orders), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), check_po_cancel(BIGINT), cancel_po(BIGINT, BOOLEAN), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC, JSONB), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, JSONB), po_extra(JSONB, JSONB, BIGINT), po_extra_of(purchase_orders), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), check_po_cancel(BIGINT), cancel_po(BIGINT, BOOLEAN), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION norm_name(TEXT), same_shop(TEXT, TEXT), suggest_category(TEXT, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION restore_deleted(BIGINT), purge_deleted(BIGINT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION restore_row(TEXT, JSONB) FROM PUBLIC, anon, authenticated; -- restore_deleted 안에서만 씁니다.
@@ -1598,6 +1727,7 @@ SET search_path = public, storage, pg_catalog
 AS $$
   SELECT json_build_object(
     'db_bytes', pg_database_size(current_database()),
+    'app_bytes', (SELECT coalesce(sum(pg_total_relation_size(c.oid)), 0) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r'), -- 이 앱의 기록만
     'storage_bytes', COALESCE((SELECT SUM(COALESCE((metadata->>'size')::BIGINT, 0)) FROM storage.objects), 0),
     'storage_count', (SELECT COUNT(*) FROM storage.objects WHERE bucket_id = 'receipts'),
     'receipt_bytes', COALESCE((SELECT SUM(COALESCE((metadata->>'size')::BIGINT, 0)) FROM storage.objects WHERE bucket_id = 'receipts'), 0)
@@ -1611,7 +1741,7 @@ GRANT EXECUTE ON FUNCTION app_usage() TO authenticated;
 -- 삭제한 Expense를 되살릴 수 있도록, 다음 사진은 p_days일 동안 남겨 둡니다.
 --   1) 올린 지 p_days일이 지나지 않은 사진 (방금 올렸고 아직 저장하기 전일 수 있음)
 --   2) 최근 p_days일 안에 지우거나 바꾼 Expense에 붙어 있던 사진 (변경 기록으로 확인)
-CREATE OR REPLACE FUNCTION orphan_receipts(p_days INTEGER DEFAULT 30)
+CREATE OR REPLACE FUNCTION orphan_receipts(p_days INTEGER DEFAULT 15)
 RETURNS TABLE (name TEXT, bytes BIGINT, created_at TIMESTAMPTZ)
 LANGUAGE sql
 STABLE

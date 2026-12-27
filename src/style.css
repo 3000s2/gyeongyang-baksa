@@ -73,7 +73,7 @@ tr:first-child th:first-child{border-top-left-radius:6px}tr:first-child th:last-
 .panel table td,table.plain td{padding-left:0;padding-right:10px}.panel table th:last-child,.panel table td:last-child{padding-right:0}
 table.list tr[onclick]{cursor:pointer}table.list tr[onclick]:hover td{background:var(--soft)}
 table.list tr.sel td{background:var(--sel)!important}table.list tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--acc)}
-table.list tr.off td{color:var(--text-light)}
+table.list td.no{white-space:nowrap}table.list a.cn{color:var(--blue);text-decoration:none}table.list a.cn:hover{text-decoration:underline}table.list tr.off a.cn{color:inherit}table.list tr.off td{color:var(--text-light)}table.list tr.off td.ell,table.list tr.off td.r.text-bold{text-decoration:line-through}
 .ell{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .acts{white-space:nowrap;text-align:right}
 .text-green{color:var(--green)}.text-red{color:var(--red)}.text-blue{color:var(--blue)}.text-purple{color:var(--purple)}.text-orange{color:var(--orange)}

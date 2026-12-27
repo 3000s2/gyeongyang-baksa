@@ -85,7 +85,9 @@ export const unitPrice = (c, unit) => !c ? '' : unit ? ((c.prices || {})[unit] ?
 // 새 주문 화면의 예상 합계. 저장할 때는 DB 함수 create_po가 같은 규칙으로 다시 계산합니다. (테스트가 같은지 확인)
 // lines: [{catId, qty, price?, name?}] (price가 있으면 그 단가, 없으면 제품 목록의 가격), catalog: [{id, price, taxable}]
 // disc: 주문에 이미 있던 할인 {discount, type} (수정할 때만)
-export function orderPreview(lines, catalog, hstRate, disc) {
+// 주문 경로 목록. 직접 입력한 경로도 다음부터 목록에 나옵니다. (src/app.js의 ORDER_SOURCES와 같아야 합니다)
+export const ORDER_SOURCES = ['카카오', '인스타', '고향폰 오픈챗', '고향폰 카카오'];
+export function orderPreview(lines, catalog, hstRate, disc, fee) {
   let sub = 0, taxSub = 0, count = 0;
   for (const l of lines || []) {
     const c = (catalog || []).find(x => String(x.id) === String(l.catId));
@@ -97,8 +99,8 @@ export function orderPreview(lines, catalog, hstRate, disc) {
   }
   sub = round2(sub);
   const dv = Number(disc && disc.discount) || 0, discount = disc && disc.type === '%' ? round2(sub * dv / 100) : round2(dv);
-  const net = round2(sub - discount), hst = sub ? round2(round2(taxSub - discount * taxSub / sub) * (Number(hstRate) || 0) / 100) : 0;
-  return { count, subtotal: sub, discount, hst, total: round2(net + hst) };
+  const net = round2(sub - discount), f = round2(fee), hst = sub ? round2(round2(taxSub - (discount - f) * taxSub / sub) * (Number(hstRate) || 0) / 100) : 0;
+  return { count, subtotal: sub, discount, fee: f, hst, total: round2(net + f + hst) };
 }
 
 // 목록을 페이지로 나눕니다. 지워서 줄어든 경우에는 마지막 페이지를 표시합니다.

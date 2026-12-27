@@ -2,7 +2,7 @@
 // 미배달 주문을 예정일 순서로 보고, 배달 완료와 입금을 기록하고, 주문과 거래처를 입력하거나 고칩니다.
 // 금액 계산과 입금 상태 계산은 DB 함수(create_po, add_payment, pay_orders 등)가 하므로 컴퓨터 앱과 결과가 같습니다.
 // 보안: 인라인 이벤트(onclick="...")를 쓰지 않고, data-act 속성으로 버튼을 구분합니다. (CSP)
-import { esc, localDate, round2, orderPreview, qtyText, dueLabel, stockRows, pageOf, pagerHtml, UNITS, unitPrice, unitSort, packText } from './core.js';
+import { esc, localDate, round2, orderPreview, qtyText, dueLabel, stockRows, pageOf, pagerHtml, UNITS, unitPrice, unitSort, packText, ORDER_SOURCES } from './core.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -70,6 +70,7 @@ function startRealtime() {
     rtTimer = setTimeout(() => {
       const a = document.activeElement;
       if (!$('#oList')) return;
+      if ($$('#oList [data-dirty]').some(x => x.offsetParent !== null)) return; // 적다 만 입금액, 재고 수량이 지워지지 않게 합니다.
       if (a && a.closest && a.closest('#oList') && /^(INPUT|SELECT)$/.test(a.tagName)) return; // 입력 중이면 기다립니다.
       renderList();
     }, 1000);
@@ -185,17 +186,18 @@ function renderDays() {
     + (done.length ? head('오늘 배달 완료', done.length) + done.map(renderCard).join('') : '');
 }
 
+const noOf = o => o.no ?? o.id; // 화면에 표시하는 주문 번호
 function renderCard(o) {
-  const rem = Number(o.remaining) || 0, open = o.id === openId;
+  const rem = Number(o.remaining) || 0, open = o.id === openId, back = Number(o.refunded) || 0, full = back > 0 && back >= Number(o.total) - 0.004;
   return `<div class="card ocard${o.delivered ? ' done' : ''}" data-id="${o.id}">
     <div class="ohead" data-act="open"><div><b>${esc(o.name || '(거래처 없음)')}</b>
-      <div class="muted">${o.delivered ? '<span class="green-t">배달 완료</span> · ' : ''}${past || search.trim() ? `${esc(o.delivery_date || o.order_date)} · ` : ''}${(o.items || []).map(i => `${esc(i.name)} × ${esc(qtyText(i.qty))}`).join(', ') || '품목 없음'}</div></div>
-      <span class="amt ${rem > 0 ? 'red-t' : 'muted'}">${rem > 0 ? fC(rem) : '완납'}</span></div>
+      <div class="muted">${o.delivered ? '<span class="green-t">배달 완료</span> · ' : ''}${past || search.trim() ? `${esc(o.delivery_date || o.order_date)} · ` : ''}${full ? '<s>' : ''}${(o.items || []).map(i => `${esc(i.name)} × ${esc(qtyText(i.qty))}`).join(', ') || '품목 없음'}${full ? '</s>' : ''}${back > 0 ? ` · <span class="red-t">${full ? '환불' : '일부 환불'}</span>` : ''}</div></div>
+      <span class="amt ${rem > 0 ? 'red-t' : 'muted'}">${rem > 0 ? fC(rem) : full ? '환불' : '완납'}</span></div>
     ${o.cust_note ? `<div class="note-box">${esc(o.cust_note)}</div>` : ''}
     <div class="odetail${open ? '' : ' hidden'}">
-      ${o.address ? `<div class="oline">${esc(o.address)}</div>` : ''}
+      ${o.address ? `<div class="oline">${o.temp_address ? '<b class="red-t">임시 배송 주소</b> ' : ''}${esc(o.address)}</div>` : ''}
       ${o.note ? `<div class="oline">주문 메모: ${esc(o.note)}</div>` : ''}
-      <div class="muted">주문 ${o.id} · 배달 예정일 ${esc(o.delivery_date || '미정')}</div>
+      <div class="muted">주문 ${noOf(o)} · 배달 예정일 ${esc(o.delivery_date || '미정')} ${esc(o.delivery_time || '')}${o.order_source ? ` · ${esc(o.order_source)}` : ''}${Number(o.delivery_fee) > 0 ? ` · 배달비 ${fC(o.delivery_fee)}` : ''}</div>
       <div class="obtns">${o.address ? `<a class="btn light" href="${esc(mapUrl(o.address))}" target="_blank" rel="noopener">길 찾기</a>` : ''}${o.phone ? `<a class="btn light" href="${esc(telUrl(o.phone))}">전화</a>` : ''}
         <button class="${o.delivered ? 'light' : 'navy'}" data-act="deliv" data-on="${o.delivered ? 0 : 1}">${o.delivered ? '배달 완료 취소' : '배달 완료'}</button></div>
       <div class="oamt"><span>잔액${Number(o.paid) > 0 ? ` <span class="muted">(합계 ${fC(o.total)} 중 ${fC(o.paid)} 입금)</span>` : ''}</span><b class="${rem > 0 ? 'red-t' : 'green-t'}">${fC(rem)}</b></div>
@@ -224,7 +226,7 @@ function renderGroups() {
         <span class="amt red-t">${fC(g.owed)}</span></div>
       <div class="gbody hidden">
         ${(g.orders || []).map(o => `<label class="gorder"><input type="checkbox" class="gchk" value="${o.id}" data-rem="${o.remaining}" checked>
-          <span>주문 ${o.id} · ${esc(o.order_date)}</span><b>${fC(o.remaining)}</b></label>`).join('')}
+          <span>주문 ${noOf(o)} · ${esc(o.order_date)}</span><b>${fC(o.remaining)}</b></label>`).join('')}
         <label>입금액 ($)</label><input type="number" inputmode="decimal" step="0.01" min="0" class="gAmt" value="${Number(g.owed).toFixed(2)}">
         <div class="muted" style="margin-top:4px">오래된 주문부터 순서대로 충당됩니다.</div>
         ${payBtns('gpay', '수금')}
@@ -247,7 +249,7 @@ async function onListClick(e) {
   const card = b.closest('.ocard'); if (!card) return;
   const id = Number(card.dataset.id);
   const o = orders.find(x => x.id === id);
-  const who = o && o.name ? o.name : '주문 ' + id; // showUndo가 esc()로 감쌉니다.
+  const who = o && o.name ? o.name : '주문 ' + (o ? noOf(o) : ''); // showUndo가 esc()로 감쌉니다.
   if (act === 'open') { const d = card.querySelector('.odetail'); d.classList.toggle('hidden'); openId = d.classList.contains('hidden') ? 0 : id; return; }
   if (act === 'edit') { if (Number(o.refunded) > 0) return alert('환불이 등록된 주문입니다. 수정하려면 컴퓨터 앱의 주문 화면에서 환불 기록을 먼저 삭제하세요.'); return showOrderForm(id); }
   if (act === 'refund') return showRefundForm(o);
@@ -270,7 +272,7 @@ async function onListClick(e) {
         if (amt - rem > 0.004 && !confirm(rem > 0 ? `잔액은 ${fC(rem)}인데 ${fC(amt)}를 입력했습니다. ${fC(round2(amt - rem))}를 초과 입금으로 기록하시겠습니까?` : `이미 입금이 완료된 주문입니다. ${fC(amt)}를 추가로 등록하시겠습니까?`)) { b.disabled = false; return; }
       }
       if (act === 'pay') { // 그 사이에 다른 기기에서 입금했으면 두 번 기록하지 않습니다.
-        const now = (await read('delivery_orders', { p_filter: 'all', p_search: '#' + id, p_today: localDate(), p_limit: 200 }) || []).find(x => Number(x.id) === id);
+        const now = (await read('delivery_orders', { p_filter: 'all', p_search: 'id:' + id, p_today: localDate(), p_limit: 200 }) || []).find(x => Number(x.id) === id);
         if (!now || Math.abs(Number(now.remaining) - amt) > 0.004) { await renderList(); throw new Error(now ? `잔액이 ${fC(now.remaining)}(으)로 변경되었습니다. 다른 기기에서 먼저 처리했을 수 있습니다. 확인한 뒤 다시 처리하세요.` : '주문을 찾지 못했습니다. (다른 기기에서 삭제 또는 취소되었을 수 있습니다)'); }
       }
       const r = await rpc('add_payment', { p_po: id, p_amount: amt, p_date: localDate(), p_note: payNote(method, note) });
@@ -337,15 +339,16 @@ async function showOrderForm(editId) {
   let f, o = null; const at = view;
   try {
     f = await read('order_form', { p_search: '' });
-    if (editId) { o = (await read('delivery_orders', { p_filter: 'all', p_search: '#' + editId, p_today: localDate(), p_limit: 200 }) || []).find(x => Number(x.id) === editId); if (!o) throw new Error('주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'); }
+    if (editId) { o = (await read('delivery_orders', { p_filter: 'all', p_search: 'id:' + editId, p_today: localDate(), p_limit: 200 }) || []).find(x => Number(x.id) === editId); if (!o) throw new Error('주문을 찾지 못했습니다. (다른 기기에서 삭제되었을 수 있습니다)'); }
   } catch (err) { ctx.app.innerHTML = `<div class="msg err">${esc(err.message)}</div>`; return; }
   if (view !== at) return; // 불러오는 사이에 다른 탭으로 옮긴 경우
   form = { order: o, catalog: f.catalog || [], hstRate: Number(o ? o.hst_rate : f.hst_rate) || 0, disc: o ? { discount: o.discount, type: o.discount_type } : null, customer: null,
     lines: o ? o.items.map(i => ({ catId: i.catId || '', qty: Number(i.qty), price: Number(i.price), name: i.name, unit: i.unit || '', taxable: i.taxable })) : [{ catId: '', qty: 1 }] };
   if (o) $('#title').textContent = '주문 수정';
+  const cur = o ? o.order_source || '' : '', srcOpts = '<option value="">선택 안 함</option>' + [...new Set([...ORDER_SOURCES, ...(f.sources || []), cur])].filter(Boolean).map(s => `<option value="${esc(s)}"${s === cur ? ' selected' : ''}>${esc(s)}</option>`).join('') + '<option value="*">직접 입력</option>';
   ctx.app.innerHTML = `
     <div class="card">
-      ${o ? `<div class="muted">주문 ${o.id}</div>${o.invoice_date ? `<div class="msg warn">${esc(o.invoice_date)}에 인보이스를 발행한 주문입니다. 금액이나 품목을 수정하면 컴퓨터 앱에서 인보이스를 다시 발행하여 전달하세요.</div>` : ''}` : ''}
+      ${o ? `<div class="muted">주문 ${noOf(o)}</div>${o.invoice_date ? `<div class="msg warn">${esc(o.invoice_date)}에 인보이스를 발행한 주문입니다. 금액이나 품목을 수정하면 컴퓨터 앱에서 인보이스를 다시 발행하여 전달하세요.</div>` : ''}` : ''}
       <label style="margin-top:0">거래처 *</label>
       <div id="nfCustSel"></div>
       <input id="nfCust" type="search" placeholder="이름, 전화로 검색" autocomplete="off">
@@ -358,23 +361,30 @@ async function showOrderForm(editId) {
         <label>특이사항 (주문 등록 시 알림 표시)</label><textarea id="ncNote" placeholder="예: 땅콩 알레르기, 맵지 않게"></textarea>
         <div class="actions"><button class="gray" id="ncCancel">취소</button><button id="ncSave">거래처 등록</button></div>
       </div>
-      <div class="row"><div><label>주문일</label><input type="date" id="nfDate" value="${esc(o ? o.order_date : localDate())}"></div>
-        <div><label>배달 예정일</label><input type="date" id="nfDeliv" value="${esc(o ? o.delivery_date || '' : localDate())}"></div></div>
+      <div class="row"><div><label>주문일</label><input type="date" max="9999-12-31" id="nfDate" value="${esc(o ? o.order_date : localDate())}"></div>
+        <div><label>배달 예정일</label><input type="date" max="9999-12-31" id="nfDeliv" value="${esc(o ? o.delivery_date || '' : localDate())}"></div></div>
+      <div class="row"><div><label>배달 시간</label><input type="time" id="nfTime" value="${esc(o ? o.delivery_time || '' : '10:00')}"></div>
+        <div><label>배달비 ($)</label><input type="number" inputmode="decimal" id="nfFee" step="0.01" min="0" value="${o ? Number(o.delivery_fee) || 0 : 0}"></div></div>
+      <label>임시 배송 주소 (이 주문만 다른 곳으로 배달할 때)</label><input id="nfAddr" placeholder="비워 두면 거래처 주소로 배달합니다" value="${esc(o ? o.temp_address || '' : '')}">
       <label>품목 *</label>
       <div id="nfLines"></div>
       <button class="light mini" id="nfAddLine">품목 추가</button>
-      <div class="row"><div><label>결제 방법</label><select id="nfPay"><option value="CASH">현금</option><option value="E-transfer">이체 (E-transfer)</option><option value="Cheque">체크 (Cheque)</option></select></div></div>
+      <div class="row"><div><label>결제 방법</label><select id="nfPay"><option value="CASH">현금</option><option value="E-transfer">이체 (E-transfer)</option><option value="Cheque">체크 (Cheque)</option></select></div>
+        <div><label>주문 경로</label><select id="nfSrc">${srcOpts}</select></div></div>
+      <input id="nfSrcT" class="hidden" placeholder="주문 경로 입력 (예: 전화)" style="margin-top:6px">
       <label>주문 메모</label><input id="nfNote" placeholder="예: 문 앞 배송" value="${esc(o ? o.note || '' : '')}">
       <div id="nfTotal" class="msg info"></div>
       <div id="nfMsg"></div>
       <div class="actions"><button class="gray" id="nfCancel">취소</button><button id="nfSave">${o ? '수정 저장' : '주문 등록'}</button></div>
-      ${o ? '<button class="light wide red-t" id="nfDel">주문 삭제</button>' : ''}
+      ${o ? `<button class="light wide red-t" id="nfDel">${canDelete(o) ? '주문 삭제' : '주문 취소'}</button>` : ''}
     </div>`;
   if (o) { $('#nfPay').value = ['E-transfer', 'Cheque'].includes(o.method) ? o.method : 'CASH'; $('#nfDel').onclick = deleteOrder; }
-  $('#nfCancel').onclick = () => ctx.goTab('orders');
+  $('#nfFee').oninput = renderTotal;
+  $('#nfSrc').onchange = e => { const on = e.target.value === '*'; $('#nfSrcT').classList.toggle('hidden', !on); if (on) $('#nfSrcT').focus(); };
+  $('#nfCancel').onclick = () => { if (ctx.okToLeave()) ctx.goTab('orders'); };
   $('#nfCust').oninput = e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => findCustomers(e.target.value), 250); };
   $('#nfCustList').onclick = e => { const b = e.target.closest('[data-cust]'); if (b) pickCustomer(JSON.parse(b.dataset.cust)); };
-  $('#nfNewCust').onclick = () => { $('#nfCustForm').classList.remove('hidden'); $('#ncName').value = $('#nfCust').value; $('#ncName').focus(); };
+  $('#nfNewCust').onclick = () => { const v = $('#nfCust').value.trim(); $('#nfCustForm').classList.remove('hidden'); $('#nfCustList').innerHTML = ''; if (v) $(/^[\d\s()+-]+$/.test(v) ? '#ncPhone' : '#ncName').value = v; $('#ncName').focus(); };
   $('#ncCancel').onclick = () => $('#nfCustForm').classList.add('hidden');
   $('#ncSave').onclick = saveCustomer;
   $('#nfAddLine').onclick = () => { form.lines.push({ catId: '', qty: 1 }); renderLines(); };
@@ -390,15 +400,18 @@ async function showOrderForm(editId) {
   $('#nfLines').onclick = e => { const b = e.target.closest('[data-rmline]'); if (!b) return; form.lines.splice(Number(b.dataset.rmline), 1); if (!form.lines.length) form.lines.push({ catId: '', qty: 1 }); renderLines(); };
   $('#nfSave').onclick = saveOrder;
   renderLines();
-  if (o) pickCustomer({ id: o.customer_id, name: o.name, phone: o.phone, address: o.address, note: o.cust_note }, true); else findCustomers('');
+  if (o) pickCustomer({ id: o.customer_id, name: o.name, phone: o.phone, address: o.cust_address, note: o.cust_note }, true);
 }
 
 async function findCustomers(q) {
   const box = $('#nfCustList'); if (!box) return;
+  q = String(q || '').trim();
+  if (!q) { box.innerHTML = ''; return; } // 거래처가 많아도 화면이 길어지지 않도록, 검색할 때만 목록을 보여 줍니다.
   try {
     const f = await read('order_form', { p_search: q || '' });
-    const cs = (f.customers || []).slice(0, q ? 20 : 6);
-    box.innerHTML = cs.length ? cs.map(c => `<button class="light custpick" data-cust="${esc(JSON.stringify(c))}">${esc(c.name)} <span class="muted">${esc([c.phone, c.address].filter(Boolean).join(' · '))}</span></button>`).join('')
+    if ($('#nfCustList') !== box || $('#nfCust').value.trim() !== q) return; // 그 사이에 더 입력했으면 이전 결과는 버립니다.
+    const cs = (f.customers || []).slice(0, 8);
+    box.innerHTML = cs.length ? cs.map(c => `<button class="light custpick" data-cust="${esc(JSON.stringify(c))}">${esc(c.name)} <span class="muted">${esc([c.phone, c.address].filter(Boolean).join(' · '))}</span></button>`).join('') + ((f.customers || []).length > 8 ? '<div class="muted" style="padding:6px 2px">더 있습니다. 이름이나 전화번호를 더 입력하세요.</div>' : '')
       : `<div class="muted" style="padding:6px 2px">검색 결과가 없습니다. 아래에서 신규 거래처를 등록하세요.</div>`;
   } catch (err) { box.innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
 }
@@ -440,23 +453,29 @@ function renderLines() {
 }
 function renderTotal() {
   const el = $('#nfTotal'); if (!el) return;
-  const p = orderPreview(form.lines, form.catalog, form.hstRate, form.disc);
-  el.innerHTML = p.count ? `소계 ${fC(p.subtotal)}${p.discount > 0 ? ` − 할인 ${fC(p.discount)}` : ''}${p.hst > 0 ? ` + HST ${fC(p.hst)}` : ''} = <b>합계 ${fC(p.total)}</b>`
+  const p = orderPreview(form.lines, form.catalog, form.hstRate, form.disc, $('#nfFee') ? $('#nfFee').value : 0);
+  el.innerHTML = p.count ? `소계 ${fC(p.subtotal)}${p.discount > 0 ? ` − 할인 ${fC(p.discount)}` : ''}${p.fee > 0 ? ` + 배달비 ${fC(p.fee)}` : ''}${p.hst > 0 ? ` + HST ${fC(p.hst)}` : ''} = <b>합계 ${fC(p.total)}</b>`
     : '제품과 수량을 선택하면 합계가 표시됩니다.';
 }
 async function saveOrder() {
   const msg = $('#nfMsg'); msg.innerHTML = '';
-  if (!form.customer) { msg.innerHTML = '<div class="msg err">거래처를 선택하세요.</div>'; return; }
+  const newC = !form.customer && !$('#nfCustForm').classList.contains('hidden') && $('#ncName').value.trim();
+  if (!form.customer && !newC) { msg.innerHTML = '<div class="msg err">거래처를 검색해서 선택하세요. 처음 주문하는 거래처는 [신규 거래처 등록]을 누르세요.</div>'; return; }
+  const badDate = ['#nfDate', '#nfDeliv'].map($).find(x => x.validity.badInput || (x.value && !/^(20\d\d|2100)-/.test(x.value)));
+  if (badDate) { msg.innerHTML = '<div class="msg err">날짜를 확인하세요. 연도 4자리, 월, 일을 모두 입력해야 합니다.</div>'; return; }
   if (form.lines.some(l => (l.catId || l.name) && !(Number(l.qty) > 0))) { msg.innerHTML = '<div class="msg err">수량이 입력되지 않은 품목이 있습니다. 수량을 입력하거나 품목을 삭제하세요.</div>'; return; }
   const bad = form.lines.find(l => (l.catId || l.name) && (l.price === '' || l.price == null));
   if (bad) { msg.innerHTML = `<div class="msg err">${bad.catId && !bad.unit ? '무게를 선택하세요.' : '단가를 입력하세요.'}</div>`; return; }
   const items = form.lines.filter(l => (l.catId || l.name) && Number(l.qty) > 0).map(l => ({ catId: l.catId ? Number(l.catId) : null, name: l.name || '', qty: Number(l.qty), unit: l.unit || '', price: l.price ?? null, taxable: l.taxable ?? null }));
   if (!items.length) { msg.innerHTML = '<div class="msg err">품목을 1개 이상 입력하세요.</div>'; return; }
+  if (Number($('#nfFee').value) < 0) { msg.innerHTML = '<div class="msg err">배달비는 0 이상이어야 합니다.</div>'; return; }
+  const p_extra = { deliveryTime: $('#nfTime').value, deliveryFee: Number($('#nfFee').value) || 0, orderSource: $('#nfSrc').value === '*' ? $('#nfSrcT').value.trim() : $('#nfSrc').value, deliveryAddress: $('#nfAddr').value.trim() };
   const b = $('#nfSave'); b.disabled = true;
+  if (newC) { await saveCustomer(); if (!form.customer) { b.disabled = false; return; } } // 신규 거래처를 적어 둔 채로 저장하면 거래처부터 등록합니다.
   try {
     if (form.order) {
       const r = await rpc('update_po', { p_id: form.order.id, p_version: form.order.version, p_customer: form.customer.id, p_order_date: $('#nfDate').value,
-        p_delivery_date: $('#nfDeliv').value, p_items: items, p_payment_method: $('#nfPay').value, p_note: $('#nfNote').value });
+        p_delivery_date: $('#nfDeliv').value, p_items: items, p_payment_method: $('#nfPay').value, p_note: $('#nfNote').value, p_extra });
       if (r.conflict) throw new Error(CONFLICT);
       openId = form.order.id; ctx.goTab('orders');
       const over = round2(Number(r.paid) - Number(r.total));
@@ -464,7 +483,7 @@ async function saveOrder() {
       return;
     }
     const r = await rpc('create_po', { p_customer: form.customer.id, p_order_date: $('#nfDate').value, p_delivery_date: $('#nfDeliv').value,
-      p_items: items, p_payment_method: $('#nfPay').value, p_note: $('#nfNote').value });
+      p_items: items, p_payment_method: $('#nfPay').value, p_note: $('#nfNote').value, p_extra });
     openId = Number(r.id); ctx.goTab('orders');
     showUndo(`${form.customer.name} 주문 ${fC(r.total)}을 저장했습니다.`, async () => {
       ctx.markWrite();
@@ -475,8 +494,21 @@ async function saveOrder() {
 }
 
 const CONFLICT = '다른 사용자가 먼저 변경했거나 입금을 등록했습니다. [취소]를 누르고 다시 열어 수정하세요.';
+// 주문 번호가 중간에 비지 않도록, 인보이스를 발행하지 않은 가장 최근 주문만 삭제하고 나머지는 취소합니다. (DB도 같은 규칙으로 막습니다)
+const canDelete = o => Number(o.no) === Number(o.last_no) && !o.invoice_date;
+async function cancelOrder() {
+  const id = form.order.id, no = noOf(form.order);
+  if (!confirm(`주문 ${no}번(${form.customer ? form.customer.name : ''})을 취소하시겠습니까?\n주문은 "취소됨"으로 남고 매출, 미수금, 재고, 배달 목록에서 제외됩니다.`)) return;
+  const b = $('#nfDel'); b.disabled = true;
+  try {
+    await rpc('cancel_po', { p_id: id, p_on: true });
+    openId = 0; ctx.goTab('orders');
+    showUndo(`주문 ${no}번을 취소했습니다.`, () => rpc('cancel_po', { p_id: id, p_on: false }));
+  } catch (err) { b.disabled = false; alert(err.message); }
+}
 async function deleteOrder() {
-  if (!confirm(`주문 ${form.order.id} (${form.customer ? form.customer.name : ''})을 삭제하시겠습니까?\n품목과 입금 기록도 함께 삭제됩니다. 컴퓨터 앱의 변경 기록에서 복원할 수 있습니다.`)) return;
+  if (!canDelete(form.order)) return cancelOrder();
+  if (!confirm(`주문 ${noOf(form.order)}번(${form.customer ? form.customer.name : ''})을 삭제하시겠습니까?\n품목과 입금 기록도 함께 삭제되고, 이 번호는 다음 주문에 다시 사용됩니다. 컴퓨터 앱의 변경 기록에서 복원할 수 있습니다.`)) return;
   const b = $('#nfDel'); b.disabled = true;
   try {
     ctx.markWrite();
@@ -501,7 +533,7 @@ async function showCustomerForm(id) {
       <label>주소</label><input id="ceAddr" value="${esc(c.address || '')}">
       <label>특이사항 (주문 등록 시 알림 표시)</label><textarea id="ceNote" placeholder="예: 땅콩 알레르기, 맵지 않게">${esc(c.note || '')}</textarea>
       <div class="actions"><button class="gray" id="ceCancel">취소</button><button id="ceSave">저장</button></div></div>`;
-  $('#ceCancel').onclick = () => ctx.goTab('orders');
+  $('#ceCancel').onclick = () => { if (ctx.okToLeave()) ctx.goTab('orders'); };
   $('#ceSave').onclick = async () => {
     const b = $('#ceSave'); b.disabled = true;
     try {
@@ -517,7 +549,7 @@ async function showCustomerForm(id) {
 function showRefundForm(o) {
   hideUndo(); $('#stats').classList.add('hidden'); window.scrollTo(0, 0); $('#title').textContent = '환불 · 반품';
   let mode = 'items', timer = null;
-  ctx.app.innerHTML = `<div class="card"><b>${esc(o.name || '')}</b> <span class="muted">주문 ${o.id}</span>
+  ctx.app.innerHTML = `<div class="card"><b>${esc(o.name || '')}</b> <span class="muted">주문 ${noOf(o)}</span>
       ${o.delivered ? '' : '<div class="msg info">미배달 주문은 금액 환불만 가능합니다. 품목이나 수량을 변경하려면 [주문 수정]을 이용하세요.</div>'}
       <div class="seg2${o.delivered ? '' : ' hidden'}" id="rfMode"><button class="on" data-m="items">품목 반품</button><button data-m="amount">금액 환불</button></div>
       <div id="rfItems">${o.items.map(i => { const left = round3(Number(i.qty) - Number(i.returned)); return `<label>${esc(i.name)} (${esc(qtyText(left))}까지)</label><input class="rfQ" data-id="${i.itemId}" type="number" inputmode="decimal" step="any" min="0" placeholder="반품 수량"${left > 0 ? '' : ' disabled'}>`; }).join('')}
@@ -540,14 +572,14 @@ function showRefundForm(o) {
   $('#rfMode').onclick = e => { const b = e.target.closest('[data-m]'); if (!b) return; mode = b.dataset.m; $$('#rfMode button').forEach(x => x.classList.toggle('on', x === b)); $('#rfItems').classList.toggle('hidden', mode !== 'items'); $('#rfAmtBox').classList.toggle('hidden', mode === 'items'); calc(); };
   if (!o.delivered) $('#rfMode [data-m=amount]').click();
   $$('.rfQ').forEach(i => { i.oninput = calc; }); $('#rfAmt').oninput = calc;
-  $('#rfCancel').onclick = () => ctx.goTab('orders');
+  $('#rfCancel').onclick = () => { if (ctx.okToLeave()) ctx.goTab('orders'); };
   $$('[data-act=rf]').forEach(b => { b.onclick = async () => {
     const a = args(); if (empty(a)) return alert(mode === 'items' ? '반품 수량을 입력하세요.' : '환불 금액을 입력하세요.');
     $$('[data-act=rf]').forEach(x => { x.disabled = true; });
     try {
       const r = await rpc('refund_po', { ...a, p_method: b.dataset.method, p_dry: false });
       openId = o.id; ctx.goTab('orders');
-      showUndo('주문 ' + o.id + `: 환불 ${fC(r.total)}을 기록했습니다.`, async () => { ctx.markWrite(); const { error } = await ctx.sb.from('purchase_orders').delete().eq('id', r.id); if (error) throw new Error(friendly(error.message)); });
+      showUndo('주문 ' + noOf(o) + `: 환불 ${fC(r.total)}을 기록했습니다.`, async () => { ctx.markWrite(); const { error } = await ctx.sb.from('purchase_orders').delete().eq('id', r.id); if (error) throw new Error(friendly(error.message)); });
     } catch (err) { $$('[data-act=rf]').forEach(x => { x.disabled = false; }); alert(err.message); }
   }; });
 }

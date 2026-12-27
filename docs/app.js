@@ -72,6 +72,10 @@ let longParts = []; // 긴 영수증: 위에서부터 차례로 찍은 사진들
 
 // 아래쪽 탭: 배달 / 새 주문 / 미수금 / 재고 / 영수증 (마지막으로 쓴 탭을 기억합니다. 새 주문은 입력 화면이라서 기억하지 않습니다)
 const TAB_KEY = 'gb_tab', TABS = ['orders', 'new', 'unpaid', 'stock', 'receipts'];
+// 입력하다가 다른 탭을 누르면 먼저 물어봅니다. 저장하고 이동할 때는 묻지 않습니다. (버튼은 showMain을 바로 부릅니다)
+document.addEventListener('input', e => { const t = e.target; if (t.closest && t.closest('#app') && t.type !== 'checkbox' && t.type !== 'search') t.dataset.dirty = '1'; }, true);
+const okToLeave = () => ![...app.querySelectorAll('[data-dirty]')].some(x => x.offsetParent !== null) || confirm('저장하지 않은 내용이 있습니다. 저장하지 않고 이동하시겠습니까?');
+window.addEventListener('beforeunload', e => { if ([...app.querySelectorAll('[data-dirty]')].some(x => x.offsetParent !== null)) e.preventDefault(); });
 function showMain(tab) {
   $('#hdrBtns').classList.remove('hidden'); $('#who').textContent = user.email || '';
   if (!tab) { try { tab = localStorage.getItem(TAB_KEY); } catch (_) { } }
@@ -80,13 +84,13 @@ function showMain(tab) {
   document.body.classList.add('has-tabs');
   const tabs = $('#tabs'); tabs.classList.remove('hidden');
   tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  tabs.onclick = e => { const b = e.target.closest('[data-tab]'); if (b) showMain(b.dataset.tab); };
+  tabs.onclick = e => { const b = e.target.closest('[data-tab]'); if (b && okToLeave()) showMain(b.dataset.tab); };
   $('#title').textContent = { orders: '배달', new: '새 주문', unpaid: '미수금', stock: '재고', receipts: '영수증' }[tab];
   $('#stats').classList.add('hidden');
   window.scrollTo(0, 0);
   if (tab !== 'receipts') {
     stopRealtime();
-    showOrders({ sb, app, markWrite, recentWrite: () => Date.now() - lastWrite < 3000, goTab: showMain }, tab);
+    showOrders({ sb, app, markWrite, recentWrite: () => Date.now() - lastWrite < 3000, goTab: showMain, okToLeave }, tab);
     return;
   }
   stopOrders();
@@ -299,7 +303,7 @@ async function renderDrafts() {
       ${d.warnings ? `<div class="msg warn">${esc(d.warnings).replace(/\n/g, '<br>')}</div>` : ''}
       <label>지출명 *</label><input id="n${d.id}" value="${esc(nameOf(d))}">
       <label>비용 항목 (T2125)</label><select id="cat${d.id}">${catOpts(catOf(d))}</select>
-      <div class="row"><div><label>날짜 *</label><input type="date" id="dt${d.id}" value="${esc(d.date || localDate())}"></div>
+      <div class="row"><div><label>날짜 *</label><input type="date" max="9999-12-31" id="dt${d.id}" value="${esc(d.date || localDate())}"></div>
         <div><label>세전 금액</label><input type="number" inputmode="decimal" step="0.01" id="a${d.id}" value="${Number(d.subtotal) || 0}" data-sum="${d.id}"></div></div>
       <div class="row"><div><label>HST %</label><input type="number" inputmode="decimal" step="0.01" id="r${d.id}" value="${Number(d.hst_rate) || 0}" data-recalc="${d.id}"></div>
         <div><label>HST ($)</label><input type="number" inputmode="decimal" step="0.01" id="t${d.id}" value="${Number(d.tax) || 0}" data-sum="${d.id}"></div></div>

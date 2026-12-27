@@ -11,14 +11,16 @@ const round2 = n => { const v = Number(n) || 0; return Math.sign(v) * Math.round
 const isTaxable = it => it.taxable == null || it.taxable === '' || Number(it.taxable) !== 0;
 // 품목과 할인, 세율로 금액을 계산합니다. 화면이 보낸 합계는 믿지 않고 여기서 다시 계산합니다.
 // taxable이 0인 품목(예: 김치)에는 HST를 붙이지 않습니다. 할인은 품목 금액에 비례해서 나눕니다. (DB의 hst_of와 같은 규칙)
-function calcTotals(items, discount, discountType, hstRate) {
+// 배달비(fee)의 HST도 과세 품목의 비율을 따릅니다. (김치만 있으면 0)
+function calcTotals(items, discount, discountType, hstRate, fee = 0) {
+  fee = round2(fee);
   // 줄마다 반올림한 금액을 더합니다. (인보이스에 찍히는 줄 금액의 합과 같아지도록)
   const sub = round2(items.reduce((s, it) => s + round2(it.qty * it.price), 0));
   const disc = discountType === '%' ? round2(sub * discount / 100) : round2(discount);
   const net = round2(sub - disc);
   const taxSub = round2(items.reduce((s, it) => s + (isTaxable(it) ? round2(it.qty * it.price) : 0), 0));
-  const hst = sub ? round2(round2(taxSub - disc * taxSub / sub) * hstRate / 100) : 0;
-  return { subtotal: sub, discountAmount: disc, net, hst, total: round2(net + hst) };
+  const hst = sub ? round2(round2(taxSub - (disc - fee) * taxSub / sub) * hstRate / 100) : 0;
+  return { subtotal: sub, discountAmount: disc, net, fee, hst, total: round2(net + fee + hst) };
 }
 
 // 결제 기록 합계로 결제 상태를 다시 계산합니다. 사용자가 Cancelled로 지정한 주문은 그대로 둡니다.
@@ -45,11 +47,15 @@ async function savePO(db, data) {
   if (discount < 0) throw new Error('할인은 0 이상이어야 합니다.');
   if (hstR < 0) throw new Error('HST는 0 이상이어야 합니다.');
   if (items.some(it => it.price < 0)) throw new Error('단가는 0 이상이어야 합니다.');
+  const deliveryFee = round2(data.deliveryFee);
+  if (deliveryFee < 0) throw new Error('배달비는 0 이상이어야 합니다.');
   const t0 = calcTotals(items, discount, discountType, hstR);
   if (t0.net < 0) throw new Error('할인이 소계보다 큽니다.');
 
   const res = jsonOf((await db.tx(t => t.one('SELECT save_po(CAST(? AS JSONB)) AS r', [JSON.stringify({ id: Number(data.id) || null, version: data.version ?? null, customerId: Number(data.customerId),
-    orderDate: data.orderDate, deliveryDate: data.deliveryDate || '', discount, discountType, hstRate: hstR, paymentMethod: data.paymentMethod || 'CASH', note: data.note || '', cancelled: !!data.cancelled, items })]))).r);
+    orderDate: data.orderDate, deliveryDate: data.deliveryDate || '', discount, discountType, hstRate: hstR, paymentMethod: data.paymentMethod || 'CASH', note: data.note || '', cancelled: !!data.cancelled, items,
+    // 보내지 않은 항목은 DB가 기존 값을 그대로 둡니다. (JSON.stringify는 undefined를 빼고 보냅니다)
+    deliveryTime: data.deliveryTime, deliveryFee: data.deliveryFee === undefined ? undefined : deliveryFee, orderSource: data.orderSource, deliveryAddress: data.deliveryAddress })]))).r);
   if (res.conflict) throw new Error(CONFLICT_MSG);
   return { ok: true, ...Object.fromEntries(Object.entries(res).map(([k, v]) => [k, Number(v)])) };
 }
@@ -57,6 +63,12 @@ async function savePO(db, data) {
 async function deletePO(db, id) {
   // po_items와 payment_log는 ON DELETE CASCADE로 함께 삭제됩니다.
   await db.run('DELETE FROM purchase_orders WHERE id=?', [id]);
+  return { ok: true };
+}
+
+// 주문 취소(on)와 취소 해제. 번호와 내용은 남고 매출, 미수금, 재고에서 제외됩니다.
+async function cancelPO(db, id, on) {
+  await db.tx(t => t.one('SELECT cancel_po(?,?) AS r', [Number(id), !!on]));
   return { ok: true };
 }
 
@@ -147,4 +159,4 @@ async function saveExpense(db, d) {
   return { ok: true, id: Number(r.id), items: Number(r.items) };
 }
 
-module.exports = { refundPO, addCustomer, updateCustomer, addStock, addStockUnits, deleteStockMove, deleteStockMoves, round2, calcTotals, savePO, deletePO, addPayment, deletePayment, payOrders, saveExpense, CONFLICT_MSG };
+module.exports = { refundPO, addCustomer, updateCustomer, addStock, addStockUnits, deleteStockMove, deleteStockMoves, round2, calcTotals, savePO, deletePO, cancelPO, addPayment, deletePayment, payOrders, saveExpense, CONFLICT_MSG };

@@ -1,5 +1,5 @@
 /**
- * 나만의 경영박사 v6.6 — Test Suite
+ * 나만의 경영박사 v6.10 — Test Suite
  *
  * Usage:
  *   npm test
@@ -183,7 +183,10 @@ const count = async (t, where = '1=1', p = []) => Number((await db.one(`SELECT C
   });
   await it('취소 지정과 해제', async () => {
     const st = async () => (await db.one('SELECT payment_status FROM purchase_orders WHERE id=?', [poId])).payment_status;
-    await svc.savePO(db, { ...base, id: poId, cancelled: true }); assertEqual(await st(), 'Cancelled', 'cancelled');
+    await assertRejects(svc.savePO(db, { ...base, id: poId, cancelled: true }), /입금 기록이 있는/); await assertRejects(svc.cancelPO(db, poId, true), /입금 기록이 있는/);
+    for (const l of (await db.query('SELECT id FROM payment_log WHERE po_id=?', [poId]))) await svc.deletePayment(db, poId, l.id);
+    await svc.cancelPO(db, poId, true); assertEqual(await st(), 'Cancelled', 'cancelled'); await svc.cancelPO(db, poId, false); assertEqual(await st(), 'Unpaid', 'back');
+    await svc.savePO(db, { ...base, id: poId, cancelled: true }); assertEqual(await st(), 'Cancelled', 'cancelled'); await svc.savePO(db, { ...base, id: poId, cancelled: true });
     await svc.addPayment(db, poId, 1, '2026-12-12', ''); assertEqual(await st(), 'Cancelled', 'stays');
     await svc.savePO(db, { ...base, id: poId, cancelled: false }); assertEqual(await st(), 'Partial', 'recalculated');
   });
@@ -319,7 +322,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       await svc.savePO(db, { id: a, customerId: cu.id, orderDate: '2026-12-25', items: [{ catId: kim, name: '김치', qty: 1, price: 12 }] });
       assertEqual(await have(), 2, '3 → 1');
       await db.run("UPDATE purchase_orders SET payment_status='Cancelled' WHERE id=?", [b]); assertEqual(await have(), 4, 'cancelled order returns 2');
-      await svc.deletePO(db, a); assertEqual(await have(), 5, 'deleted order returns 1');
+      await assertRejects(svc.deletePO(db, a), /가장 최근 주문만/); await svc.deletePO(db, b); await svc.deletePO(db, a); assertEqual(await have(), 5, 'deleted order returns 1');
       const d = await db.one("SELECT id FROM audit_log WHERE table_name='purchase_orders' AND action='DELETE' ORDER BY id DESC LIMIT 1");
       await J('SELECT restore_deleted(?) AS r', [d.id]); assertEqual(await have(), 4, 'restored order deducts again');
     });
@@ -354,7 +357,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     });
     await it('환불 · 반품: 입금액은 돌려주고, 미수금에서는 빼고, 매출과 HST에서 빠짐', async () => {
       const [k, m] = (await db.query("SELECT id FROM catalog WHERE name IN ('무김치','제육') ORDER BY id")).map(x => x.id);
-      await db.run('UPDATE catalog SET taxable=0 WHERE id=?', [k]); await db.run('DELETE FROM purchase_orders');
+      await db.run('UPDATE catalog SET taxable=0 WHERE id=?', [k]); for (const x of await db.query('SELECT id FROM purchase_orders ORDER BY id DESC')) await svc.deletePO(db, x.id);
       const sale = async () => db.one("SELECT SUM(total-tax_hst) AS s,SUM(tax_hst) AS h,SUM(CASE WHEN total-paid_amount>0.004 THEN total-paid_amount ELSE 0 END) AS due FROM purchase_orders");
       const stock = async () => Number((await db.one('SELECT COALESCE(SUM(qty),0) AS q FROM stock_moves WHERE catalog_id=?', [k])).q);
       await svc.addStock(db, k, 'set', 10);
@@ -464,7 +467,20 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
         const src = read('electron/cloud.js'), get = saved => new Function('fs', 'path', '__dirname', 'readCfg', src.slice(src.indexOf('function buildConfig'), src.indexOf('function isConfigured')) + ';return getConfig();')(fs, path, path.join(ROOT, 'electron'), () => saved);
         assertEqual(get({}).ref, 'abcdefghijklmnop', 'used on a new computer'); assertEqual(get({ supabaseUrl: 'https://other.supabase.co', publishableKey: 'k', ref: 'other' }).ref, 'other', 'own setting wins');
       } finally { for (const [f, t] of keep) if (t === null) fs.rmSync(path.join(ROOT, f), { force: true }); else fs.writeFileSync(path.join(ROOT, f), t); }
+      const { parse } = require('../scripts/set-connection.js'), U = 'https://abcdefghijklmnopqrst.supabase.co', K = 'sb_publishable_Ab-c_123';
+      for (const [x, y] of [[U, K], [U + '/rest/v1/', ' ' + K + ' '], ['abcdefghijklmnopqrst.supabase.co', '"' + K + '"'], ['NEXT_PUBLIC_SUPABASE_URL=' + U, 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=' + K], ['https://supabase.com/dashboard/project/abcdefghijklmnopqrst', K], ['abcdefghijklmnopqrst', K], [K, U]]) assertEqual(JSON.stringify(parse(x, y)), JSON.stringify({ url: U, key: K }), x);
+      assert(/secret/.test(parse(U, 'sb_' + 'secret_abc').error) && /Project URL/.test(parse('hello', K).error) && /Publishable/.test(parse(U, '').error), 'says what is wrong');
       assert(!/!connection\.json/.test(read('package.json')) && /bundledCfg\(\)/.test(read('docs/app.js')), 'shipped to both');
+    });
+    await it('배포: 같은 버전의 Release를 두 개 만들지 않고, 빠진 파일을 알려 줌', async () => {
+      const { prepare, missing } = require('../scripts/release.js'), wait = async () => {};
+      const gh = (rel, late = 0) => { let posts = 0; const api = async (m, url) => { if (m === 'POST') { posts++; rel.push({ id: 7, tag_name: 'v1.0.0', draft: true, hidden: late }); return { id: 7 }; } if (/\/releases\/\d+$/.test(url)) return rel[0]; return rel.filter(r => !(r.hidden && r.hidden--)); }; return { api, posts: () => posts }; };
+      let g = gh([{ id: 1, tag_name: 'v0.9.0', draft: false }], 2); assertEqual(await prepare(g.api, '1.0.0', wait), 7, 'made, waits until listed'); assertEqual(g.posts(), 1, 'one release');
+      g = gh([{ id: 3, tag_name: 'v1.0.0', draft: true }]); assertEqual(await prepare(g.api, '1.0.0', wait), 3, 'uses the draft'); assertEqual(g.posts(), 0, 'no second release');
+      await assertRejects(prepare(gh([{ id: 3, tag_name: 'v1.0.0', draft: false }]).api, '1.0.0', wait), /이미 게시된/);
+      await assertRejects(prepare(gh([{ id: 3, tag_name: 'v1.0.0', draft: true }, { id: 4, tag_name: 'v1.0.0', draft: true }]).api, '1.0.0', wait), /2개/);
+      const has = (...n) => gh([{ assets: n.map(name => ({ name, state: 'uploaded' })) }]).api, N = 'gyeongyang-baksa-setup-1.0.0.exe';
+      assertEqual((await missing(has(N + '.blockmap'), 7, '1.0.0')).join(), N + ',latest.yml', 'what is missing'); assertEqual((await missing(has(N, N + '.blockmap', 'latest.yml'), 7, '1.0.0')).length, 0, 'complete');
     });
     await it('데이터 초기화 SQL: 확인 문구가 없으면 지우지 않고, 있으면 기록만 지우고 제품과 회사 정보는 유지', async () => {
       const sql = read('supabase/reset-data.sql'), n = async t => Number((await db.one('SELECT COUNT(*) AS n FROM ' + t)).n);
@@ -475,11 +491,31 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       await p2.exec(ok.replace(':= FALSE', ':= TRUE')); assertEqual(Object.values(await cnt()).join(), '0,0,0,0,0,1', 'customers too');
       assertEqual((await p2.query("SELECT add_customer('나','','') AS r")).rows[0].r.cust_id, 'C-01', 'numbers start over'); await p2.close();
     });
+    await it('주문 번호: 환불, 삭제, 저장 실패가 있어도 비지 않고, 취소하면 번호가 남음', async () => {
+      const p3 = new PGlite(); await p3.exec(CORE_SQL); const q = async (s, a = []) => (await p3.query(s, a)).rows, one = async (s, a) => Object.values((await q(s, a))[0])[0];
+      await p3.exec("INSERT INTO catalog (name,price,taxable) VALUES ('김치',10,0); SELECT add_customer('가','','')");
+      const mk = async () => (await one("SELECT create_po(1,'2026-12-01','','[{\"catId\":1,\"qty\":2}]'::jsonb)")), nos = async () => (await q('SELECT order_no AS n FROM purchase_orders WHERE order_no IS NOT NULL ORDER BY 1')).map(x => Number(x.n)).join();
+      const a = await mk(), b = await mk(); assertEqual([a.no, b.no].join(), '1,2', 'start at 1');
+      await one('SELECT refund_po($1,$2::jsonb,$3,$4,$5)', [a.id, '[]', 5, '현금', '2026-12-02']); await assertRejects(p3.query("INSERT INTO purchase_orders (customer_id,order_date) VALUES (999,'2026-12-01')"));
+      const c = await mk(); assertEqual(c.no, 3, 'refund and failed save use no number'); assert(c.id > 4, 'ids do skip');
+      await assertRejects(p3.query('DELETE FROM purchase_orders WHERE id=$1', [b.id]), /가장 최근 주문만/); await assertRejects(p3.query('SELECT cancel_po($1,true)', [a.id]), /환불이 등록된/);
+      await p3.query('SELECT cancel_po($1,true)', [b.id]); assertEqual(await nos(), '1,2,3', 'cancelled keeps its number');
+      await p3.query('DELETE FROM purchase_orders WHERE id=$1', [c.id]); const d = await mk(); assertEqual(d.no, 3, 'number used again');
+      const del = async id => one("SELECT max(id) FROM audit_log WHERE table_name='purchase_orders' AND action='DELETE' AND row_id=$1", [id]);
+      assertEqual((await one('SELECT restore_deleted($1)', [await del(c.id)])).no, 4, 'restored order gets the next free number'); assertEqual(await nos(), '1,2,3,4', 'no gap');
+      await p3.query('DELETE FROM purchase_orders WHERE id=$1', [c.id]); await p3.query("UPDATE purchase_orders SET invoice_date='2026-12-03', order_no=77 WHERE id=$1", [d.id]); assertEqual(await nos(), '1,2,3', 'number cannot be changed');
+      await assertRejects(p3.query('DELETE FROM purchase_orders WHERE id=$1', [d.id]), /인보이스를 발행한/);
+      assertEqual((await one("SELECT delivery_orders('all','#3','2026-12-01')")).map(x => x.no).join(), '3', 'search by number'); assertEqual((await one('SELECT delivery_orders($1,$2,$3)', ['all', 'id:' + d.id, '2026-12-01']))[0].no, 3, 'read one by id');
+      // 이전 버전에서 업그레이드: 지금까지의 번호(id)를 그대로 쓰고, 변경 기록을 만들지 않습니다.
+      const n0 = await one('SELECT count(*) FROM audit_log'); await p3.exec('DROP TRIGGER po_order_no ON purchase_orders; ALTER TABLE purchase_orders DROP COLUMN order_no'); await p3.exec(CORE_SQL); await p3.exec(CORE_SQL);
+      assertEqual(await nos(), [a.id, b.id, d.id].join(), 'old numbers kept'); assertEqual(Number(await one('SELECT count(*) FROM audit_log')), Number(n0), 'no audit rows'); assertEqual((await mk()).no, d.id + 1, 'continues');
+      await p3.exec(read('supabase/reset-data.sql').replace("v_confirm TEXT := ''", "v_confirm TEXT := '초기화'")); assertEqual((await mk()).no, 1, 'reset starts at 1'); await p3.close();
+    });
     await it('목록은 모두 페이지로 나눔 (컴퓨터, 휴대폰)', async () => {
       const core = await import(require('url').pathToFileURL(path.join(ROOT, 'docs/core.js')).href);
       assertEqual(core.pageOf([1, 2, 3, 4, 5], 9, 2).rows.join(), '5', 'last page when rows disappear'); assertEqual(core.pagerHtml(5, 1, 10), '', 'one page');
       for (const f of ['refreshPO', 'refreshDelivery', 'renderReceivable', 'renderCatalog', 'renderCusts', 'refreshExp', 'loadAudit', 'crPage', 'stockLogPg', 'dashMkPg', 'aiPage']) assert(APP.includes("'" + f + "'") && new RegExp('window\\.' + f + '=').test(APP), f);
-      await db.run("DELETE FROM purchase_orders WHERE kind='refund'"); await db.run('DELETE FROM purchase_orders');
+      await db.run("DELETE FROM purchase_orders WHERE kind='refund'"); for (const x of await db.query('SELECT id FROM purchase_orders ORDER BY id DESC')) await svc.deletePO(db, x.id);
       const t = await db.tx(async q => { for (let i = 0; i < 25; i++) await q.run("INSERT INTO purchase_orders (customer_id,order_date,delivery_date) VALUES (?,'2026-11-01','2026-11-02')", [cu.id]); });
       const pg = async o => J('SELECT delivery_orders(?,?,?,?,?) AS r', ['todo', '', '2026-12-26', 20, o]); const p1 = await pg(0), p2 = await pg(20);
       assert(p1.length === 20 && p1[0].count === p1.length + p2.length && !p2.some(x => p1.find(y => y.id === x.id)), 'pages do not overlap');
@@ -1165,10 +1201,103 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       const scr = { dash: part('window.refreshDash=', '// COMPANY INFO'), list: part('window.refreshPO=', 'window.selectPO='), report: part('window.refreshCR=', '// 세무 자료:'), tax: part('window.refreshTaxReport=', 'window.exportTaxXlsx=') };
       for (const [k, t] of Object.entries(scr)) {
         assert(t.length > 500 && t.includes('HST'), k + ' found');
-        const sums = (t.match(/SUM\((?:po\.)?total[^)]*\)/g) || []).filter(x => !/paid_amount/.test(x));
+        const sums = (t.replace(/[^\n]*GROUP BY po\.ref_po_id[^\n]*/, '').match(/SUM\((?:po\.)?total[^)]*\)/g) || []).filter(x => !/paid_amount/.test(x));
         assert(sums.length > 0 && sums.every(x => /total-(po\.)?tax_hst\)/.test(x)), k + ': ' + sums.join(' '));
       }
       assert(!/CRA에 (낼|납부)|CRA에서 (돌려받|환급)|taxBalance|splitHST|50%만 공제/.test(APP + read('electron/main.js') + read('docs/core.js')), 'no automatic tax calculation');
+    });
+    await it('배달비, 배달 시간, 주문 경로, 임시 배송 주소: 저장, 수정, 합계, 환불', async () => {
+      const core = await import(require('url').pathToFileURL(path.join(ROOT, 'docs/core.js')).href);
+      assertEqual(APP.match(/const ORDER_SOURCES = (\[[^\]]*\])/)[1], JSON.stringify(core.ORDER_SOURCES).replace(/"/g, "'").replace(/,/g, ', '), 'same list');
+      const p5 = new PGlite(); await p5.exec(CORE_SQL + "; INSERT INTO catalog (name,price,taxable) VALUES ('김치',10,0),('접시',10,1); SELECT add_customer('가','','1 King St')");
+      const one = async (s, a) => Object.values((await p5.query(s, a)).rows[0])[0], po = async id => (await p5.query('SELECT delivery_time AS t,delivery_fee::float8 AS f,order_source AS s,delivery_address AS a,total::float8 AS total,tax_hst::float8 AS h,discount::float8 AS d,row_version AS v FROM purchase_orders WHERE id=$1', [id])).rows[0];
+      const mk = (items, x, disc = 0) => one('SELECT create_po(1,$1,$1,$2::jsonb,$3,$4,$5,$6,13,$7::jsonb)', ['2026-12-26', JSON.stringify(items), 'CASH', '', disc, '$', JSON.stringify(x)]);
+      const K = { catId: 1, qty: 2 }, D = { catId: 2, qty: 2 }, X = { deliveryTime: '14:30', deliveryFee: 7, orderSource: '인스타', deliveryAddress: '9 Queen St' };
+      const a = (await mk([K], X)).id; let r = await po(a); assertEqual([r.t, r.f, r.s, r.a, r.total, r.h].join('|'), '14:30|7|인스타|9 Queen St|27|0', 'saved, no HST for kimchi');
+      const cat = [{ id: 1, price: 10, taxable: 0 }, { id: 2, price: 10, taxable: 1 }], js = l => l.map(i => ({ qty: i.qty, price: 10, taxable: i.catId === 1 ? 0 : 1 }));
+      for (const [l, disc] of [[[D], 0], [[K, D], 0], [[K, D], 3.33], [[K], 5]]) { const x = await po((await mk(l, { deliveryFee: 7.77 }, disc)).id); assertEqual([svc.calcTotals(js(l), disc, '$', 13, 7.77).total, core.orderPreview(l, cat, 13, { discount: disc, type: '$' }, 7.77).total].join(), [x.total, x.total].join(), 'DB = desktop = phone'); assertEqual(x.t, '10:00', 'default time'); }
+      const upd = (id, v, x) => x ? one('SELECT update_po($1,$2,1,$3,$3,$4::jsonb,$5,$6,$7::jsonb)', [id, v, '2026-12-26', JSON.stringify([K]), 'CASH', '', JSON.stringify(x)]) : one('SELECT update_po($1,$2,1,$3,$3,$4::jsonb,$5,$6)', [id, v, '2026-12-26', JSON.stringify([K]), 'CASH', '']);
+      await upd(a, r.v); r = await po(a); assertEqual([r.t, r.f, r.s, r.a, r.total].join('|'), '14:30|7|인스타|9 Queen St|27', 'old phone app keeps them');
+      const J1 = o => one('SELECT save_po($1::jsonb)', [JSON.stringify({ id: a, customerId: 1, orderDate: '2026-12-26', items: [{ catId: 1, name: '김치', qty: 2, price: 10, taxable: 0 }], ...o })]);
+      await J1({}); assertEqual((await po(a)).f, 7, 'old desktop app keeps them'); await J1({ deliveryAddress: ' 1 King St ', deliveryFee: 0, deliveryTime: '', orderSource: '' }); r = await po(a); assertEqual([r.t, r.f, r.s, r.a, r.total].join('|'), '|0|||20', 'cleared, same address is not temporary');
+      await assertRejects(J1({ deliveryFee: -1 }), /배달비/); await assertRejects(J1({ deliveryTime: '25:00' }), /배달 시간/);
+      const list = await one("SELECT delivery_orders('all','queen','2026-12-26')"); assertEqual(list.length, 0, 'no temp address now'); await J1({ deliveryAddress: '9 Queen St' });
+      const l2 = (await one("SELECT delivery_orders('all','queen','2026-12-26')"))[0]; assertEqual([l2.address, l2.cust_address, l2.temp_address].join('|'), '9 Queen St|1 King St|9 Queen St', 'address to go, address of the customer');
+      assertEqual((await one("SELECT order_form('')")).sources.join(), '', 'sources'); await J1({ orderSource: '전화' }); assertEqual((await one("SELECT order_form('')")).sources.join(), '전화', 'typed source is offered next time');
+      // 환불: 일부 반품은 배달비 제외, 전부 반품하면 배달비까지
+      const b = (await mk([K, D], { deliveryFee: 5 }, 4)).id, it2 = (await p5.query('SELECT id FROM po_items WHERE po_id=$1 ORDER BY id', [b])).rows, T = await po(b); await p5.query('SELECT set_delivered($1,true)', [b]); await p5.query("SELECT add_payment($1,$2,'2026-12-26','현금')", [b, T.total]);
+      const rf = l => one("SELECT refund_po($1,$2::jsonb,0,'현금','2026-12-27')", [b, JSON.stringify(l)]);
+      const r1 = await rf([{ itemId: it2[0].id, qty: 2 }]); assertEqual(r1.total, 18, 'item minus its discount, no delivery fee'); const r2 = await rf([{ itemId: it2[1].id, qty: 2 }]);
+      assertEqual(Math.round((r1.total + r2.total) * 100) / 100, T.total, 'everything'); assertEqual(await one("SELECT sum(total)::float8 FROM purchase_orders WHERE id=$1 OR ref_po_id=$1", [b]), 0, 'zero'); assertEqual(await one("SELECT sum(tax_hst)::float8 FROM purchase_orders WHERE id=$1 OR ref_po_id=$1", [b]), 0, 'HST zero');
+      const x2 = await po(r2.id); assertEqual([x2.f, x2.d].join(), '-5,-2', 'fee and discount of the refund'); assertEqual(await one("SELECT sum(delivery_fee)::float8 FROM purchase_orders WHERE id=$1 OR ref_po_id=$1", [b]), 0, 'fee zero'); await p5.close();
+    });
+    await it('배달 목록 엑셀: 품목마다 한 줄, 주문마다 칸 합치기, 맨 위 합계', async () => {
+      const dx = require('../electron/delivery-xlsx'); assertEqual([dx.time12('10:00'), dx.time12('00:05'), dx.time12('12:30'), dx.time12('')].join(), '10:00 AM,12:05 AM,12:30 PM,', 'time');
+      const o = { name: '=1+1', phone: '0416', address: 'A', temp: true, orderDate: '2026-12-25', date: '2026-12-26', time: '10:00', fee: 5, tax: 0, due: 55, source: '카카오', note: 'n', items: [{ name: '맛김치 2kg', unit: '2kg', kg: 2, qty: 1, total: 25 }, { name: '깍두기 30lb', unit: '30lb', kg: 13.6, qty: 1, total: 25 }] };
+      const buf = await dx.build([o, { ...o, done: true, tax: 1.3, items: [o.items[0]] }]).xlsx.writeBuffer(), wb = new (require('exceljs').Workbook)(); await wb.xlsx.load(buf); const w = wb.worksheets[0], v = a => w.getCell(a).value;
+      assertEqual([v('H3'), v('I3'), v('H4'), v('I4'), v('J4'), v('M3'), v('M5'), v('A5')].join('|'), '맛김치 2kg|2|깍두기 30lb|30lb|1|NO TAX|1.3|완료', 'cells'); assertEqual(v('B3'), '=1+1', 'text, not a formula'); assertEqual(v('C3'), '0416', 'phone keeps 0');
+      assert(w.getCell('B4').isMerged && !w.getCell('H4').isMerged && !w.getCell('B5').isMerged, 'merged per order'); assertEqual(v('K1').formula + v('K1').result, 'SUM(K3:K5)75', 'total'); assertEqual(v('L1').result, 10, 'fee once per order'); assertEqual(w.pageSetup.orientation, 'landscape', 'print');
+    });
+    await it('단가, 제품, 거래처, 세율을 바꾸거나 지워도 이전 주문, 입금, 환불, 지출은 그대로', async () => {
+      const p6 = new PGlite(); await p6.exec(CORE_SQL); const one = async (s, a) => Object.values((await p6.query(s, a)).rows[0])[0], all = async s => (await p6.query(s)).rows;
+      // 단가 없이 등록한 제품을 단가를 직접 입력해서 주문
+      await p6.exec("UPDATE company_info SET tax_hst=13; INSERT INTO catalog (name,price,taxable) VALUES ('맛김치',0,0),('접시',10,1),('깍두기',0,0); SELECT add_customer('가','416','1 King St')");
+      const mk = items => one("SELECT create_po(1,'2026-12-01','2026-12-02',$1::jsonb,'CASH','',2,'$')", [JSON.stringify(items)]);
+      const lines = [{ catId: 1, qty: 3, unit: '2kg', price: 23.5 }, { catId: 2, qty: 1, price: 10 }];
+      const a = (await mk(lines)).id, b = (await mk([{ catId: 1, qty: 2, unit: '4kg', price: 39 }])).id, c = (await mk([{ catId: 3, qty: 1, unit: '2kg', price: 25 }])).id;
+      for (const id of [a, c]) await p6.query('SELECT set_delivered($1,true)', [id]);
+      await p6.query("SELECT add_payment($1,20,'2026-12-03','현금')", [a]); const it1 = (await p6.query('SELECT id FROM po_items WHERE po_id=$1 ORDER BY id', [a])).rows[0].id;
+      await p6.query("SELECT refund_po($1,$2::jsonb,0,'현금','2026-12-04')", [a, JSON.stringify([{ itemId: it1, qty: 1 }])]);
+      await one('SELECT save_expense($1::jsonb)', [JSON.stringify({ name: '배추', amount: 50, date: '2026-12-01', hst: 6.5, hstRate: 13, category: '8320' })]);
+      const snap = async () => JSON.stringify([await all('SELECT id,kind,order_no,order_date,delivery_date,subtotal,discount,tax_hst,tax_hst_rate,total,paid_amount,payment_status,delivered,row_version FROM purchase_orders ORDER BY id'), await all('SELECT id,po_id,product_name,unit,qty,price,total,taxable,stock_qty FROM po_items ORDER BY id'),
+        await all('SELECT id,po_id,amount,date FROM payment_log ORDER BY id'), await all('SELECT id,name,amount,tax_hst,tax_hst_rate,category FROM expenses ORDER BY id')]);
+      const before = await snap();
+      await p6.exec(`UPDATE catalog SET price=99, prices='{"2kg":50,"4kg":80}', taxable=1, name='맛김치(새 이름)' WHERE id=1; UPDATE catalog SET price=1, taxable=0 WHERE id=2; UPDATE company_info SET tax_hst=5, name='새 회사';
+        SELECT update_customer(1,'나','647','9 Queen St','새 메모'); SELECT add_customer('나','','','',true); SELECT add_stock_units(1,'make','[{"unit":"2kg","qty":10}]'::jsonb)`);
+      assertEqual(await snap(), before, 'price, tax, name, customer, rate');
+      // 내용을 바꾸지 않고 다시 저장: 휴대폰(update_po), 컴퓨터(save_po)
+      const o = (await one("SELECT delivery_orders('all','id:'||$1,'2026-12-26')", [b]))[0], line = o.items.map(i => ({ catId: i.catId, name: i.name, qty: i.qty, unit: i.unit, price: i.price, taxable: i.taxable })), tot = async id => (await p6.query('SELECT subtotal,tax_hst,total FROM purchase_orders WHERE id=$1', [id])).rows[0], t0 = JSON.stringify(await tot(b));
+      await one('SELECT update_po($1,$2,1,$3,$4,$5::jsonb,$6,$7)', [b, o.version, o.order_date, o.delivery_date, JSON.stringify(line), 'CASH', '']); assertEqual(JSON.stringify(await tot(b)), t0, 'phone: saved again');
+      await one('SELECT save_po($1::jsonb)', [JSON.stringify({ id: b, customerId: 1, orderDate: o.order_date, deliveryDate: o.delivery_date, discount: o.discount, discountType: o.discount_type, hstRate: o.hst_rate, items: line })]); assertEqual(JSON.stringify(await tot(b)), t0, 'desktop: saved again');
+      // 환불은 지금 단가가 아니라 주문할 때의 단가로
+      assertEqual((await one("SELECT refund_po($1,$2::jsonb,0,'현금','2026-12-05','',false,true)", [a, JSON.stringify([{ itemId: it1, qty: 1 }])])).total, 22.92, 'refund uses the order price'); // 23.5 − 할인 2 × 23.5/80.5
+      const r = await one("SELECT (create_po(1,'2026-12-06','','[{\"catId\":1,\"qty\":1,\"unit\":\"2kg\"}]'::jsonb))->>'subtotal'"); assertEqual(Number(r), 50, 'new orders use the new price');
+      // 제품을 지웠다가 복원: 금액은 그대로, 미배달 주문은 생산재고에 다시 연결
+      const s1 = await snap(); await p6.exec('DELETE FROM catalog WHERE id IN (1,3)'); assertEqual((await snap()), s1, 'product deleted'); assertEqual(await one('SELECT count(*)::int FROM po_items WHERE catalog_id=1'), 0, 'unlinked');
+      await p6.query('SELECT restore_deleted($1)', [await one("SELECT max(id) FROM audit_log WHERE table_name='catalog' AND action='DELETE' AND row_id=1")]); assertEqual(await snap(), s1, 'product restored'); assert(await one('SELECT count(*)::int FROM po_items WHERE catalog_id=1') >= 3, 'linked again'); assertEqual(await one('SELECT count(*)::int FROM po_items WHERE catalog_id=3'), 0, 'only the restored product'); await p6.close();
+    });
+    await it('입력 창: 바깥을 눌러도 닫히지 않고, 날짜 연도는 4자리', () => {
+      for (const f of ['src/app.js', 'docs/app.js', 'docs/orders.js']) for (const m of read(f).match(/type="date"[^>]*/g) || []) assert(/max="9999-12-31"/.test(m), f + ' ' + m);
+      assert(!/onclick="closeM\(\)/.test(APP), 'cancel buttons ask first');
+    });
+    await it('제품별 판매: 반품, 금액 환불, 취소를 반영하고, 남은 것이 없으면 표시하지 않음', async () => {
+      const p7 = new PGlite(); await p7.exec(CORE_SQL + "; INSERT INTO catalog (name,price,taxable) VALUES ('가',29,0),('나',10,0),('다',20,0),('라',7,0),('마',10,1); SELECT add_customer('손님','','')"); const one = async (s, a) => Object.values((await p7.query(s, a)).rows[0])[0];
+      const apiQuery = async (s, a = []) => { let n = 0; return { data: (await p7.query(s.replace(/\?/g, () => '$' + ++n), a)).rows.map(x => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, v !== null && typeof v !== 'number' && !isNaN(v) && v !== '' ? Number(v) : v]))) }; };
+      const src = APP.slice(APP.indexOf('async function soldItems('), APP.indexOf('async function loadDash()')), top = new Function('apiQuery', 'ACT_PO_A', src + ';return topProducts;')(apiQuery, ACT_PO_A);
+      const mk = async (items, fee = 0, day = '2026-12-01') => (await one("SELECT create_po(1,$1,$1,$2::jsonb,'CASH','',NULL,NULL,13,$3::jsonb)", [day, JSON.stringify(items), JSON.stringify({ deliveryFee: fee })])).id;
+      const back = (id, items, amt, day = '2026-12-02') => p7.query("SELECT refund_po($1,$2::jsonb,$3,'현금',$4)", [id, JSON.stringify(items), amt, day]), total = id => one('SELECT total::float8 FROM purchase_orders WHERE id=$1', [id]);
+      const see = async (f = '2026-12-01', t = '2026-12-31') => (await top(f, t)).map(x => x.name + ':' + Math.round(x.q * 1000) / 1000 + ':' + x.a.toFixed(2)).join(' ');
+      await mk([{ catId: 1, qty: 1 }]);
+      const b = await mk([{ catId: 2, qty: 2 }]); await p7.query('SELECT set_delivered($1,true)', [b]); await back(b, [{ itemId: await one('SELECT id FROM po_items WHERE po_id=$1', [b]), qty: 2 }], 0);
+      assertEqual(await see(), '가:1:29.00', 'returned product is gone'); // 화면에서 본 오류: 0개, $0.00
+      const c = await mk([{ catId: 3, qty: 1 }], 6); await back(c, [], 5); assert(/다:1:15\.\d\d/.test(await see()), 'part of the money'); await back(c, [], await total(c) - 5); assertEqual(await see(), '가:1:29.00', 'all the money, with the delivery fee');
+      const d = await mk([{ catId: 4, qty: 3 }]); await p7.query('SELECT cancel_po($1,true)', [d]); assertEqual(await see(), '가:1:29.00', 'cancelled');
+      const e = await mk([{ catId: 5, qty: 2 }, { catId: 4, qty: 1 }]); await p7.query('SELECT set_delivered($1,true)', [e]); await back(e, [{ itemId: await one('SELECT min(id) FROM po_items WHERE po_id=$1', [e]), qty: 2 }], 0); await back(e, [], 3.5);
+      assertEqual(await see(), '가:1:29.00 라:1:3.50', 'return, then money for the rest');
+      const f = await mk([{ catId: 2, qty: 1 }], 0, '2026-12-20'); await back(f, [], 10, '2027-01-05'); assert(/나:1:10\.00/.test(await see()), 'December keeps the sale'); assertEqual(await see('2027-01-01', '2027-01-31'), '', 'January shows no negative product');
+      const sum = (await top('2026-12-01', '2027-01-31')).reduce((t, x) => t + x.a, 0), rev = await one("SELECT sum(total-tax_hst)::float8 FROM purchase_orders WHERE payment_status<>'Cancelled'"); assertEqual(sum.toFixed(2), rev.toFixed(2), 'same as the sales total'); await p7.close();
+    });
+    await it('변경 기록은 최근 15일만 보관', async () => {
+      const p8 = new PGlite(); await p8.exec(CORE_SQL); const n = async () => (await p8.query('SELECT count(*)::int AS n FROM audit_log')).rows[0].n;
+      const old = () => p8.exec("INSERT INTO audit_log (at,actor,action,table_name,row_id) VALUES (now()-interval '16 days','x','UPDATE','customers',1),(now()-interval '14 days','x','UPDATE','customers',2)");
+      await p8.exec('TRUNCATE audit_log'); await old(); await p8.exec("INSERT INTO catalog (name,price) VALUES ('가',1)"); assertEqual(await n(), 2, 'on the next change: 14 days + new');
+      await old(); await p8.exec('SELECT keep_alive()'); assertEqual(await n(), 3, 'daily'); await old(); await p8.exec(CORE_SQL); assertEqual(await n(), 4, 'setup'); assertEqual((await p8.query('SELECT count(*)::int AS n FROM catalog')).rows[0].n, 1, 'data stays'); await p8.close();
+    });
+    await it('주문 목록: 환불은 원래 주문 줄에, 원래 주문이 조회 기간에 없을 때만 따로', async () => {
+      const cond = APP.match(/w\+=" AND (\(COALESCE\(po\.kind,'sale'\)<>'refund' OR NOT EXISTS[^"]*)"/)[1];
+      const p4 = new PGlite(); await p4.exec(CORE_SQL + "; INSERT INTO purchase_orders (order_date,total) VALUES ('2026-12-20',30); INSERT INTO purchase_orders (kind,ref_po_id,order_date,total) VALUES ('refund',1,'2027-01-05',-30)");
+      const rows = async (f, t) => (await p4.query(`SELECT po.kind AS k FROM purchase_orders po WHERE po.order_date>='${f}' AND po.order_date<='${t}' AND ` + cond.replace('?', `'${f}'`).replace('?', `'${t}'`) + ' ORDER BY id')).rows.map(x => x.k).join();
+      assertEqual(await rows('2026-12-01', '2026-12-31'), 'sale', 'December'); assertEqual(await rows('2027-01-01', '2027-01-31'), 'refund', 'January'); assertEqual(await rows('2026-12-01', '2027-01-31'), 'sale', 'both'); await p4.close();
     });
     await it('금액 표시: −$38.98 (CAD를 반복하지 않음)', () => {
       const fC = eval(APP.match(/const fC=(n=>\{.*\});/)[1]);
@@ -1578,7 +1707,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       assert(/now\.rem-amt/.test(APP) && /now\.remaining\) - amt/.test(read('docs/orders.js')), 'checks the current balance first');
     });
     await it('거래처 특이사항: 새 주문에서 거래처를 선택하면 알림이 뜨고, 확인해야 닫힘 (컴퓨터, 휴대폰)', () => {
-      assert(/showCustPOSummary\(c\.id\);showCustNote\(c\.name,c\.note\)/.test(APP) && /role="alertdialog"/.test(APP), 'desktop');
+      assert(/if\(!quiet\)showCustNote\(c\.name,c\.note\)/.test(APP) && /role="alertdialog"/.test(APP), 'desktop');
       assert(/showNote\(c\.name, c\.note\)/.test(read('docs/orders.js')), 'phone');
       const inv = APP.slice(APP.indexOf('window.genInvoice='), APP.indexOf('api.generateInvoice('));
       assert(inv.length > 500 && !/cnote|c\.note/.test(inv) && /COALESCE\(c\.base_name,c\.name\)/.test(inv), 'note and letter are not printed on the invoice');
@@ -1586,7 +1715,7 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
     await it('컴퓨터 앱: 한 번에 끝나는 입금 버튼, [취소] 띠, 미수금 화면', () => {
       assert(/const PAY_METHODS=\['현금','이체','체크'\];/.test(APP) && /onclick="quickPay\(\$\{id\},'\$\{m\}',\$\{rem\}\)"/.test(APP), 'quick buttons');
       assert(/const METHODS = \['현금', '이체', '체크'\];/.test(read('docs/orders.js')) && /value="Cheque"/.test(read('docs/orders.js')) && /'E-transfer', 'Cheque'/.test(SETUP), 'cheque everywhere');
-      assert(/showUndo\(`주문 #\$\{id\}: \$\{method\}/.test(APP) && /api\.deletePayment\(id,r\.logId\)/.test(APP), 'undo');
+      assert(/showUndo\(`주문 \$\{now\.order_no\}: \$\{method\}/.test(APP) && /api\.deletePayment\(id,r\.logId\)/.test(APP), 'undo');
       assert(/case'receivable':return loadReceivable\(\);/.test(APP) && /nav\('receivable'\)/.test(read('src/index.html')), 'receivable page');
       assert(/api\.payOrders\(ids,amt,/.test(APP) && /payOrders:/.test(read('electron/preload.js')), 'multi pay');
     });

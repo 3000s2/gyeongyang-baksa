@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   My Business Doctor v6.6 - Setup
+echo   My Business Doctor v6.10 - Setup
 echo ============================================
 echo.
 rem Node.js 22.12 or newer is required (Electron 45, electron-builder 26)
