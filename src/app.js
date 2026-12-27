@@ -1,4 +1,4 @@
-// 나만의 경영박사 v6.10
+// 나만의 경영박사 v6.11
 // SQL 작성 규칙: 이 파일의 SQL은 Supabase(PostgreSQL)와 오프라인 사본(SQLite)에서 모두 실행됩니다.
 // 그래서 두 DB에서 같은 뜻인 문법만 씁니다. 예) 월: SUBSTR(date,1,7) / 검색: LOWER(col) LIKE LOWER(?) / 새 id: INSERT ... RETURNING id
 const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
@@ -263,14 +263,16 @@ function setupAutocomplete(inputId, getData, onSelect) {
   const showList = () => { listEl.style.display = 'block'; listEl.style.pointerEvents = 'auto'; };
   hideList();
 
-  inp.addEventListener('input', async () => {
+  // 처음에는 8개를 보여 주고, [더 보기]를 누를 때마다 20개씩 더 보여 줍니다.
+  const search = async (show) => {
     const val = inp.value.trim();
     if(val.length < 1) { listEl.innerHTML = ''; hideList(); return; }
-    const items = await getData(val);
+    const found = await getData(val, show + 1), items = found.slice(0, show), top = show > 8 ? listEl.scrollTop : 0;
     if(inp.value.trim()!==val) return; // 그 사이에 더 입력했으면 이전 검색 결과는 버립니다.
     if(items.length === 0) { listEl.innerHTML = ''; hideList(); return; }
-    listEl.innerHTML = items.map((it,i) => `<div class="ac-item" data-idx="${i}">${esc(it.display)}</div>`).join('');
-    showList();
+    listEl.innerHTML = items.map((it,i) => `<div class="ac-item" data-idx="${i}">${esc(it.display)}</div>`).join('') + (found.length > show ? '<div class="ac-more">더 보기</div>' : '');
+    showList(); listEl.scrollTop = top;
+    const more = listEl.querySelector('.ac-more'); if(more) more.addEventListener('mousedown', e => { e.preventDefault(); search(show + 20); });
     listEl.querySelectorAll('.ac-item').forEach((el,i) => {
       el.addEventListener('mousedown', (e) => {
         e.preventDefault();
@@ -279,7 +281,8 @@ function setupAutocomplete(inputId, getData, onSelect) {
         hideList();
       });
     });
-  });
+  };
+  inp.addEventListener('input', () => search(8));
   inp.addEventListener('blur', () => { setTimeout(hideList, 200); });
   inp.addEventListener('focus', () => { if(listEl.innerHTML) showList(); });
 }
@@ -291,6 +294,9 @@ document.addEventListener('keydown',e=>{if($('#mod').style.display==='flex'&&e.k
 // 현황 (첫 화면)
 // 매출과 지출은 HST를 뺀 금액입니다. HST는 '매출 HST / 매입 HST'로 따로 표시합니다.
 // ============================================================
+// 전화번호는 숫자만 비교합니다. (4165551234로 416-555-1234를 찾음) 검색어가 숫자 3자리 이상일 때만이고, 아니면 아무것도 맞지 않는 값
+const PHONE_D="REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(c.phone,''),'-',''),' ',''),'(',''),')',''),'.',''),'+','')";
+const phoneQ=v=>{const d=/^[\d\s().+-]+$/.test(v)?v.replace(/\D/g,''):'';return d.length>=3?'%'+d+'%':'#';};
 const PERIODS=[['w','이번 주'],['m','이번 달'],['y','올해'],['c','기간 지정']];
 // 기간과, 비교할 지난 기간(같은 날짜까지)을 정합니다.
 function dashRange(k){
@@ -553,7 +559,7 @@ window.dvSearch=()=>{clearTimeout(_dvT);_dvT=setTimeout(()=>refreshDelivery(1),2
 window.refreshDelivery=async(pg)=>{if(!$('#dvT'))return;_dv.pg=pg||1;_dv.sr=$('#dvSrch').value.trim();
   let w=ACT_PO_A+" AND COALESCE(po.kind,'sale')<>'refund'",p=[];const sr=_dv.sr;
   if(_dv.k!=='all')w+=" AND COALESCE(po.delivered,0)="+(_dv.k==='done'?1:0);
-  if(sr){const no=/^#?\d{1,9}$/.test(sr)?Number(sr.replace('#','')):0;w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR LOWER(c.address) LIKE LOWER(?) OR LOWER(po.delivery_address) LIKE LOWER(?) OR po.order_no=?)";p.push('%'+sr+'%','%'+sr+'%','%'+sr+'%','%'+sr+'%',no);}
+  if(sr){const no=/^#?\d{1,9}$/.test(sr)?Number(sr.replace('#','')):0;w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR "+PHONE_D+" LIKE ? OR LOWER(c.address) LIKE LOWER(?) OR LOWER(po.delivery_address) LIKE LOWER(?) OR po.order_no=?)";p.push('%'+sr+'%','%'+sr+'%',phoneQ(sr),'%'+sr+'%','%'+sr+'%',no);}
   const ord=_dv.k==='todo'?"CASE WHEN COALESCE(po.delivery_date,'')='' THEN 1 ELSE 0 END,po.delivery_date,CASE WHEN COALESCE(po.delivery_time,'')='' THEN '99:99' ELSE po.delivery_time END,po.id":"CASE WHEN COALESCE(po.delivery_date,'')='' THEN po.order_date ELSE po.delivery_date END DESC,po.id DESC";
   const tot=(await apiQuery(`SELECT COUNT(*) as n FROM purchase_orders po LEFT JOIN customers c ON c.id=po.customer_id WHERE ${w}`,p)).data?.[0]?.n||0;
   _dv.pg=Math.min(_dv.pg,Math.max(Math.ceil(tot/PG),1));
@@ -611,7 +617,7 @@ window.renderReceivable=async(pg)=>{if(pg)_rcvPg=pg;
   const box=$('#rcvList');if(!box)return;
   const s=$('#rcvSrch')?.value.trim()||'';
   let w="po.payment_status IN ('Unpaid','Partial') AND po.total-po.paid_amount>0.004",p=[];
-  if(s){w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ?)";p.push('%'+s+'%','%'+s+'%');}
+  if(s){w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR "+PHONE_D+" LIKE ?)";p.push('%'+s+'%','%'+s+'%',phoneQ(s));}
   const rows=(await apiQuery(`SELECT po.id,po.order_no,po.order_date,po.delivery_date,po.total,po.paid_amount,c.id AS cid,c.name,c.phone FROM purchase_orders po JOIN customers c ON c.id=po.customer_id WHERE ${w} ORDER BY c.name,po.order_date,po.id`,p)).data||[];
   const groups=[];const byId={};
   for(const r of rows){let g=byId[r.cid];if(!g){g=byId[r.cid]={cid:r.cid,name:r.name,phone:r.phone,orders:[],owed:0,oldest:r.order_date};groups.push(g);}
@@ -678,7 +684,7 @@ window.renderCusts=async(pg)=>{const box=$('#cuT');if(!box)return;_custPg=pg||1;
   const s=$('#custSrch')?.value.trim()||'',showHid=!!$('#custHidF')?.checked;
   let w='1=1',p=[];
   if(!showHid)w+=" AND c.active=1";
-  if(s){w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR LOWER(c.address) LIKE LOWER(?))";p.push('%'+s+'%','%'+s+'%','%'+s+'%');}
+  if(s){w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR "+PHONE_D+" LIKE ? OR LOWER(c.address) LIKE LOWER(?))";p.push('%'+s+'%','%'+s+'%',phoneQ(s),'%'+s+'%');}
   const tot=(await apiQuery(`SELECT COUNT(*) as c FROM customers c WHERE ${w}`,p)).data[0]?.c||0;
   const off=(_custPg-1)*PG;
   const cs=(await apiQuery(`SELECT c.* FROM customers c WHERE ${w} ORDER BY c.name LIMIT ${PG} OFFSET ${off}`,p)).data;
@@ -952,7 +958,7 @@ window.refreshPO=async(pg)=>{if(!$('#poT'))return; // 다른 화면에 있으면
   // [미배달만]은 날짜와 상관없이 배달해야 하는 주문을 모두 표시합니다.
   let w=_poUndeliv?"1=1":"po.order_date>=? AND po.order_date<=?",p=_poUndeliv?[]:[from,to];
   if(sr){const no=/^#?\d{1,9}$/.test(sr)?Number(sr.replace('#','')):0;
-    w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR po.order_no=? OR po.ref_po_id IN (SELECT r.id FROM purchase_orders r WHERE r.order_no=?))";p.push('%'+sr+'%','%'+sr+'%',no,no);}
+    w+=" AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR "+PHONE_D+" LIKE ? OR po.order_no=? OR po.ref_po_id IN (SELECT r.id FROM purchase_orders r WHERE r.order_no=?))";p.push('%'+sr+'%','%'+sr+'%',phoneQ(sr),no,no);}
   if(_poUndeliv){w+=" AND COALESCE(po.delivered,0)=0 AND "+ACT_PO_A;}
   const sortMap={date_desc:'po.order_date DESC,po.id DESC',date_asc:'po.order_date ASC,po.id ASC',del_asc:"CASE WHEN po.delivery_date='' OR po.delivery_date IS NULL THEN 1 ELSE 0 END,po.delivery_date ASC,po.id ASC",del_desc:"CASE WHEN po.delivery_date='' OR po.delivery_date IS NULL THEN 1 ELSE 0 END,po.delivery_date DESC,po.id DESC"};
   const orderBy=sortMap[_poSort]||sortMap.date_desc;
@@ -1122,8 +1128,8 @@ window.poSaveCust=async()=>{if(!validate([{id:'cuN',label:'이름',type:'require
 
 // 거래처 고르기 (이름이나 전화로 검색). 선택하면 기존 주문 요약이 나오고, 노트가 있으면 알림이 뜹니다.
 function setupPoCust(){
-  setupAutocomplete('poCust',async(val)=>{
-    const cs=(await apiQuery("SELECT id,name,phone,address,note FROM customers WHERE active=1 AND (LOWER(name) LIKE LOWER(?) OR phone LIKE ?) ORDER BY name LIMIT 8",['%'+val+'%','%'+val+'%'])).data;
+  setupAutocomplete('poCust',async(val,limit)=>{
+    const cs=(await apiQuery("SELECT c.id,c.name,c.phone,c.address,c.note FROM customers c WHERE c.active=1 AND (LOWER(c.name) LIKE LOWER(?) OR c.phone LIKE ? OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(c.phone,''),'-',''),' ',''),'(',''),')',''),'.',''),'+','') LIKE ?) ORDER BY c.name,c.id LIMIT ?",['%'+val+'%','%'+val+'%',phoneQ(val),limit])).data||[];
     if(!cs.length&&$('#poCustInfo')&&!$('#poCustId').value)$('#poCustInfo').innerHTML=`<div class="info-box warn">검색 결과가 없습니다.${$('#poNewBox')?' 처음 주문하는 거래처는 [신규 거래처 등록]을 누르세요.':''}</div>`;
     return cs.map(c=>({display:[c.name,c.phone,c.address].filter(Boolean).join(' · '),...c}));
   },c=>pickPoCust(c));

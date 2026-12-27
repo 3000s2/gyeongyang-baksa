@@ -1383,6 +1383,15 @@ AS $$
 $$;
 
 -- 미수금: 거래처별로 미수금을 모아서 (오래된 주문부터)
+-- 전화번호는 숫자만 비교합니다. (4165551234로 416-555-1234를 찾음) 검색어가 숫자 3자리 이상일 때만
+CREATE OR REPLACE FUNCTION phone_match(p_phone TEXT, p_search TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT coalesce(p_search ~ '^[0-9 ().+-]+$' AND length(regexp_replace(p_search, '[^0-9]', '', 'g')) >= 3
+    AND regexp_replace(p_phone, '[^0-9]', '', 'g') LIKE '%' || regexp_replace(p_search, '[^0-9]', '', 'g') || '%', FALSE);
+$$;
 CREATE OR REPLACE FUNCTION unpaid_by_customer(p_search TEXT DEFAULT '')
 RETURNS JSONB
 LANGUAGE sql
@@ -1397,13 +1406,14 @@ AS $$
       ) AS g
     FROM purchase_orders po JOIN customers c ON c.id = po.customer_id
     WHERE po.payment_status IN ('Unpaid', 'Partial') AND po.total - po.paid_amount > 0.004
-      AND (coalesce(trim(p_search), '') = '' OR lower(c.name || ' ' || coalesce(c.phone, '')) LIKE '%' || lower(trim(p_search)) || '%')
+      AND (coalesce(trim(p_search), '') = '' OR lower(c.name || ' ' || coalesce(c.phone, '')) LIKE '%' || lower(trim(p_search)) || '%' OR phone_match(c.phone, p_search))
     GROUP BY c.id
   ) s;
 $$;
 
 -- 새 주문 입력 화면에 필요한 것: 제품 목록, 기본 HST 세율, 거래처 검색 결과
-CREATE OR REPLACE FUNCTION order_form(p_search TEXT DEFAULT '')
+DROP FUNCTION IF EXISTS order_form(TEXT);
+CREATE OR REPLACE FUNCTION order_form(p_search TEXT DEFAULT '', p_limit INTEGER DEFAULT 20)
 RETURNS JSONB
 LANGUAGE sql
 STABLE
@@ -1414,8 +1424,8 @@ AS $$
     'sources', (SELECT coalesce(jsonb_agg(DISTINCT order_source), '[]'::jsonb) FROM purchase_orders WHERE coalesce(order_source, '') <> ''), -- 지금까지 입력한 주문 경로
     'customers', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', id, 'cust_id', cust_id, 'name', name, 'phone', phone, 'address', address, 'note', coalesce(note, '')) ORDER BY name), '[]'::jsonb)
                   FROM (SELECT * FROM customers WHERE active = 1
-                          AND (coalesce(trim(p_search), '') = '' OR lower(name || ' ' || coalesce(phone, '')) LIKE '%' || lower(trim(p_search)) || '%')
-                        ORDER BY name LIMIT 20) c)
+                          AND (coalesce(trim(p_search), '') = '' OR lower(name || ' ' || coalesce(phone, '')) LIKE '%' || lower(trim(p_search)) || '%' OR phone_match(phone, p_search))
+                        ORDER BY name, id LIMIT greatest(least(coalesce(p_limit, 20), 500), 1)) c)
   );
 $$;
 
@@ -1666,8 +1676,8 @@ GRANT EXECUTE ON FUNCTION save_receipt_draft(BIGINT, TEXT, TEXT, DOUBLE PRECISIO
 GRANT EXECUTE ON FUNCTION restore_deleted(BIGINT), purge_deleted(BIGINT) TO authenticated;
 GRANT EXECUTE ON FUNCTION norm_name(TEXT), same_shop(TEXT, TEXT), suggest_category(TEXT, TEXT) TO authenticated;
 -- 주문 · 입금 함수 (배달 · 입금 탭)
-GRANT EXECUTE ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC, JSONB), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, JSONB), po_extra(JSONB, JSONB, BIGINT), po_extra_of(purchase_orders), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), check_po_cancel(BIGINT), cancel_po(BIGINT, BOOLEAN), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT) TO authenticated;
-REVOKE ALL ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC, JSONB), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, JSONB), po_extra(JSONB, JSONB, BIGINT), po_extra_of(purchase_orders), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), check_po_cancel(BIGINT), cancel_po(BIGINT, BOOLEAN), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC, JSONB), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, JSONB), po_extra(JSONB, JSONB, BIGINT), po_extra_of(purchase_orders), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), check_po_cancel(BIGINT), cancel_po(BIGINT, BOOLEAN), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT, INTEGER), phone_match(TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION recalc_payment(BIGINT), add_payment(BIGINT, NUMERIC, TEXT, TEXT), delete_payment(BIGINT, BIGINT), pay_orders(BIGINT[], NUMERIC, TEXT, TEXT), set_delivered(BIGINT, BOOLEAN), create_po(BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, NUMERIC, TEXT, NUMERIC, JSONB), update_po(BIGINT, INTEGER, BIGINT, TEXT, TEXT, JSONB, TEXT, TEXT, JSONB), po_extra(JSONB, JSONB, BIGINT), po_extra_of(purchase_orders), add_customer(TEXT, TEXT, TEXT, TEXT, BOOLEAN), update_customer(BIGINT, TEXT, TEXT, TEXT, TEXT, INTEGER), unique_customer_name(TEXT, BIGINT), backfill_customer_names(), stock_sync_po(BIGINT), add_stock(BIGINT, TEXT, NUMERIC, TEXT, TEXT), add_stock_units(BIGINT, TEXT, JSONB, TEXT), stock_of(BIGINT, TEXT), delete_stock_moves(BIGINT[]), delete_stock_move(BIGINT), delivery_summary(TEXT), delivery_orders(TEXT, TEXT, TEXT, INTEGER, INTEGER), refund_po(BIGINT, JSONB, NUMERIC, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN), check_po_editable(BIGINT), check_po_cancel(BIGINT), cancel_po(BIGINT, BOOLEAN), hst_of(NUMERIC, NUMERIC, NUMERIC, NUMERIC), unit_kg(TEXT), unpaid_by_customer(TEXT), order_form(TEXT, INTEGER), phone_match(TEXT, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION norm_name(TEXT), same_shop(TEXT, TEXT), suggest_category(TEXT, TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION restore_deleted(BIGINT), purge_deleted(BIGINT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION restore_row(TEXT, JSONB) FROM PUBLIC, anon, authenticated; -- restore_deleted 안에서만 씁니다.

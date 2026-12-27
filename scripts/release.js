@@ -7,9 +7,19 @@ const pkg = require('../package.json');
 const { owner, repo } = pkg.build.publish;
 const PAGE = `https://github.com/${owner}/${repo}/releases`;
 
+// 설치 파일을 만드는 몇 분 사이에 GitHub와의 연결이 끊겨도 실패하지 않도록, 조회는 다섯 번까지 다시 시도합니다.
+// Release 만들기(POST)는 두 개가 만들어질 수 있으므로 다시 시도하지 않습니다.
+async function request(url, opt, wait = (ms) => new Promise((ok) => setTimeout(ok, ms))) {
+  for (let n = 1; ; n++) {
+    try { return await fetch(url, opt); } catch (e) {
+      if (opt.method !== 'GET' || n >= 5) throw new Error('GitHub에 연결하지 못했습니다. 인터넷 연결을 확인하세요.' + (e.cause && e.cause.code ? ` (${e.cause.code})` : ''));
+      await wait(n * 2000);
+    }
+  }
+}
 function github(token) {
   return async (method, url, body) => {
-    const r = await fetch(`https://api.github.com/repos/${owner}/${repo}${url}`, {
+    const r = await request(`https://api.github.com/repos/${owner}/${repo}${url}`, {
       method, body: body && JSON.stringify(body),
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': repo },
     });
@@ -46,9 +56,12 @@ async function main() {
   const cli = path.join(__dirname, '..', 'node_modules', 'electron-builder', 'cli.js');
   const run = spawnSync(process.execPath, [cli, '--win', '--publish', 'always'], { stdio: 'inherit', cwd: path.join(__dirname, '..') });
   if (run.status !== 0) throw new Error('설치 파일을 만들거나 올리지 못했습니다. 위에 나온 오류를 확인하세요.');
-  const none = await missing(api, id, v);
+  let none;
+  try { none = await missing(api, id, v); } catch (e) {
+    throw new Error(`업로드는 끝났지만 파일이 다 올라갔는지 확인하지 못했습니다. ${e.message}\n${PAGE} 에서 v${v} Draft에 .exe, .exe.blockmap, latest.yml이 모두 있으면 게시해도 됩니다.`);
+  }
   if (none.length) throw new Error(`GitHub에 올라가지 않은 파일이 있습니다: ${none.join(', ')}\n게시하지 말고 npm run dist를 다시 실행하세요.`);
   console.log(`\n[완료] v${v} 파일 3개가 모두 올라갔습니다.\n${PAGE} 에서 v${v} Draft를 열고 [Publish release]를 누르세요.`);
 }
 if (require.main === module) main().catch((e) => { console.error('\n[ERROR] ' + e.message); process.exitCode = 1; });
-module.exports = { prepare, missing };
+module.exports = { prepare, missing, request };

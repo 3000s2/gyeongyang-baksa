@@ -1,5 +1,5 @@
 /**
- * 나만의 경영박사 v6.10 — Test Suite
+ * 나만의 경영박사 v6.11 — Test Suite
  *
  * Usage:
  *   npm test
@@ -1293,6 +1293,20 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
       await p8.exec('TRUNCATE audit_log'); await old(); await p8.exec("INSERT INTO catalog (name,price) VALUES ('가',1)"); assertEqual(await n(), 2, 'on the next change: 14 days + new');
       await old(); await p8.exec('SELECT keep_alive()'); assertEqual(await n(), 3, 'daily'); await old(); await p8.exec(CORE_SQL); assertEqual(await n(), 4, 'setup'); assertEqual((await p8.query('SELECT count(*)::int AS n FROM catalog')).rows[0].n, 1, 'data stays'); await p8.close();
     });
+    await it('배포: 연결이 끊기면 조회만 다시 시도', async () => {
+      const { request } = require('../scripts/release.js'), real = global.fetch; let n = 0;
+      try {
+        global.fetch = async () => { if (++n < 3) throw new TypeError('fetch failed'); return 'ok'; }; assertEqual(await request('x', { method: 'GET' }, async () => {}), 'ok', 'GET retried');
+        n = -9; await assertRejects(request('x', { method: 'POST' }, async () => {}), /연결하지 못했습니다/); assertEqual(n, -8, 'POST once');
+      } finally { global.fetch = real; }
+    });
+    await it('거래처 검색: 전화번호는 숫자만으로도 찾고, [더 보기]로 나머지까지 (컴퓨터, 휴대폰)', async () => {
+      const p9 = new PGlite(); await p9.exec(CORE_SQL + "; INSERT INTO customers (cust_id,name,phone,active) SELECT 'C-'||i,'김'||lpad(i::text,2,'0'),'(416) 555-'||lpad(i::text,4,'0'),1 FROM generate_series(1,30) i"); const J2 = async (s, a) => Object.values((await p9.query(s, a)).rows[0])[0];
+      const phone = async (q, n = 20) => (await J2('SELECT order_form($1,$2)', [q, n])).customers.length; assertEqual([await phone('김', 9), await phone('김', 29), await phone('김', 49)].join(), '9,29,30', 'more');
+      const pq = eval(APP.match(/const phoneQ=([^\n]*);\n/)[1]), sql = APP.match(/"(SELECT c\.id,c\.name,c\.phone,c\.address,c\.note FROM customers c[^"]*)"/)[1], pc = async (v, n = 50) => { let i = 0; return (await p9.query(sql.replace(/\?/g, () => '$' + ++i), ['%' + v + '%', '%' + v + '%', pq(v), n])).rows.length; };
+      for (const [q, n] of [['4165550007', 1], ['416-555-0007', 1], ['5550007', 1], ['555-0007', 1], ['김07', 1], ['905', 0], ['김', 30], ['416', 30]]) assertEqual([await pc(q), await phone(q, 50)].join(), n + ',' + n, q);
+      assertEqual(await pc('김', 9), 9, 'limit'); assert(APP.includes('const PHONE_D="' + sql.match(/OR (REPLACE.*?) LIKE \?\)/)[1] + '"'), 'same rule on every list'); await p9.close();
+    });
     await it('주문 목록: 환불은 원래 주문 줄에, 원래 주문이 조회 기간에 없을 때만 따로', async () => {
       const cond = APP.match(/w\+=" AND (\(COALESCE\(po\.kind,'sale'\)<>'refund' OR NOT EXISTS[^"]*)"/)[1];
       const p4 = new PGlite(); await p4.exec(CORE_SQL + "; INSERT INTO purchase_orders (order_date,total) VALUES ('2026-12-20',30); INSERT INTO purchase_orders (kind,ref_po_id,order_date,total) VALUES ('refund',1,'2027-01-05',-30)");
@@ -1364,9 +1378,9 @@ section('거래처: 이름, 전화, 주소, 노트 (같은 이름은 A, B, C)');
   });
   await it('숨긴 거래처는 새 주문의 거래처 검색에 나오지 않음', async () => {
     await db.run('UPDATE customers SET active=0 WHERE id=1');
-    const q = APP.match(/"(SELECT id,name,phone,address,note FROM customers WHERE active=1 AND [^"]+)"/);
+    const q = APP.match(/"(SELECT c\.id,c\.name,c\.phone,c\.address,c\.note FROM customers c WHERE c\.active=1 AND [^"]+)"/);
     assert(q, 'active filter in PO search');
-    assertEqual((await db.query(q[1], ['%김%', '%김%'])).length, 0, 'hidden');
+    assertEqual((await db.query(q[1], ['%김%', '%김%', '#', 9])).length, 0, 'hidden');
   });
   await it('인보이스를 다시 출력해도 처음 발행일이 남음 + GST/HST 번호 표시', async () => {
     assert(APP.includes("SET invoice_date=? WHERE id=? AND COALESCE(invoice_date,'')=''"), 'keep first date');

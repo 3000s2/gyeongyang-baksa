@@ -383,7 +383,7 @@ async function showOrderForm(editId) {
   $('#nfSrc').onchange = e => { const on = e.target.value === '*'; $('#nfSrcT').classList.toggle('hidden', !on); if (on) $('#nfSrcT').focus(); };
   $('#nfCancel').onclick = () => { if (ctx.okToLeave()) ctx.goTab('orders'); };
   $('#nfCust').oninput = e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => findCustomers(e.target.value), 250); };
-  $('#nfCustList').onclick = e => { const b = e.target.closest('[data-cust]'); if (b) pickCustomer(JSON.parse(b.dataset.cust)); };
+  $('#nfCustList').onclick = e => { const m = e.target.closest('[data-more]'); if (m) { m.disabled = true; return findCustomers($('#nfCust').value, Number(m.dataset.more)); } const b = e.target.closest('[data-cust]'); if (b) pickCustomer(JSON.parse(b.dataset.cust)); };
   $('#nfNewCust').onclick = () => { const v = $('#nfCust').value.trim(); $('#nfCustForm').classList.remove('hidden'); $('#nfCustList').innerHTML = ''; if (v) $(/^[\d\s()+-]+$/.test(v) ? '#ncPhone' : '#ncName').value = v; $('#ncName').focus(); };
   $('#ncCancel').onclick = () => $('#nfCustForm').classList.add('hidden');
   $('#ncSave').onclick = saveCustomer;
@@ -403,15 +403,15 @@ async function showOrderForm(editId) {
   if (o) pickCustomer({ id: o.customer_id, name: o.name, phone: o.phone, address: o.cust_address, note: o.cust_note }, true);
 }
 
-async function findCustomers(q) {
+async function findCustomers(q, show = 8) { // [더 보기]를 누를 때마다 20곳씩 더 보여 줍니다.
   const box = $('#nfCustList'); if (!box) return;
   q = String(q || '').trim();
   if (!q) { box.innerHTML = ''; return; } // 거래처가 많아도 화면이 길어지지 않도록, 검색할 때만 목록을 보여 줍니다.
   try {
-    const f = await read('order_form', { p_search: q || '' });
+    const f = await read('order_form', { p_search: q, p_limit: show + 1 });
     if ($('#nfCustList') !== box || $('#nfCust').value.trim() !== q) return; // 그 사이에 더 입력했으면 이전 결과는 버립니다.
-    const cs = (f.customers || []).slice(0, 8);
-    box.innerHTML = cs.length ? cs.map(c => `<button class="light custpick" data-cust="${esc(JSON.stringify(c))}">${esc(c.name)} <span class="muted">${esc([c.phone, c.address].filter(Boolean).join(' · '))}</span></button>`).join('') + ((f.customers || []).length > 8 ? '<div class="muted" style="padding:6px 2px">더 있습니다. 이름이나 전화번호를 더 입력하세요.</div>' : '')
+    const cs = (f.customers || []).slice(0, show);
+    box.innerHTML = cs.length ? cs.map(c => `<button class="light custpick" data-cust="${esc(JSON.stringify(c))}">${esc(c.name)} <span class="muted">${esc([c.phone, c.address].filter(Boolean).join(' · '))}</span></button>`).join('') + ((f.customers || []).length > show ? `<button class="light wide" data-more="${show + 20}">더 보기</button>` : '')
       : `<div class="muted" style="padding:6px 2px">검색 결과가 없습니다. 아래에서 신규 거래처를 등록하세요.</div>`;
   } catch (err) { box.innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
 }
